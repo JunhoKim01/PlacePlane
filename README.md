@@ -42,6 +42,12 @@ npm run dev
 
 네이버 단지 자동 검색은 요청 제한(HTTP 429)으로 아직 연결하지 않았습니다. [검증 결과와 재현 방법](docs/naver-investigation.md)을 참고하세요.
 
+## 등록 도면 검색
+
+Supabase를 설정하면 왼쪽 **단지 검색**에서 단지명이나 주소로 등록 도면을 찾아 미리보고 적용할 수 있습니다. 사용 가능한 도면은 Supabase 카탈로그에 등록합니다. [등록 방법](docs/floor-plan-catalog.md)
+
+카탈로그 관리 화면에서는 등록 단지와 도면 목록을 로그인 없이 조회할 수 있습니다. 운영자로 로그인하면 새 도면을 등록할 수 있습니다. 개발 서버와 로컬 미리보기에서는 `/admin`, GitHub Pages 배포 경로에서는 `/PlacePlane/admin/`을 사용합니다. [운영자 설정](docs/floor-plan-catalog.md#운영자-계정-설정)
+
 ## GitHub Pages 배포
 
 저장소 Settings → Pages → Source를 **GitHub Actions**로 설정합니다.

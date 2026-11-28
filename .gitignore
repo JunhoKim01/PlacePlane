@@ -8,6 +8,7 @@ dist/
 .DS_Store
 
 # Local credentials and diagnostic artifacts
+/scripts/molit-test.local.sh
 .npmrc
 .netrc
 *.pem
@@ -20,3 +21,4 @@ dist/
 /coverage/
 /test-results/
 /playwright-report/
+/supabase/.temp/

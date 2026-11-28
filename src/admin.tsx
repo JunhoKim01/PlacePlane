@@ -1,0 +1,298 @@
+import { StrictMode, useEffect, useMemo, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowLeft, Building2, ChevronDown, ExternalLink, RefreshCw } from 'lucide-react';
+import CatalogRegistration from './CatalogRegistration';
+import { catalogEnabled, getCatalogImageUrl, listFloorPlanCatalog } from './floorPlanCatalog';
+import type { CatalogFloorPlan } from './floorPlanCatalog';
+import { RegistrationError, updateCatalogComplex } from './floorPlanRegistration';
+import type { OperatorSession } from './floorPlanRegistration';
+import './index.css';
+
+type CatalogResult = { plans: CatalogFloorPlan[] } | { error: true };
+type CatalogComplex = {
+  key: string;
+  name: string;
+  address: string;
+  plans: CatalogFloorPlan[];
+};
+
+const compare = new Intl.Collator('ko', { numeric: true }).compare;
+const area = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 6 });
+const count = new Intl.NumberFormat('ko-KR');
+const control = 'inline-flex min-h-11 items-center gap-2 rounded-lg border border-neutral-300 bg-white px-3 text-sm font-semibold hover:bg-neutral-100 disabled:opacity-50';
+
+function groupComplexes(plans: CatalogFloorPlan[]): CatalogComplex[] {
+  const groups = new Map<string, CatalogComplex>();
+  for (const plan of plans) {
+    const key = JSON.stringify([plan.complex_name, plan.address]);
+    const group = groups.get(key);
+    if (group) {
+      group.plans.push(plan);
+    } else {
+      groups.set(key, { key, name: plan.complex_name, address: plan.address, plans: [plan] });
+    }
+  }
+  for (const group of groups.values()) {
+    group.plans.sort((a, b) => a.exclusive_area_m2 - b.exclusive_area_m2 || compare(a.plan_type, b.plan_type));
+  }
+  return [...groups.values()].sort((a, b) => compare(a.name, b.name) || compare(a.address, b.address));
+}
+
+function searchText(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, '');
+}
+
+function CatalogAdmin() {
+  const [result, setResult] = useState<CatalogResult | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [filter, setFilter] = useState('');
+  const [session, setSession] = useState<OperatorSession | null>(null);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editNotice, setEditNotice] = useState('');
+
+  useEffect(() => {
+    if (!catalogEnabled) return;
+    const controller = new AbortController();
+    void listFloorPlanCatalog(controller.signal).then(plans => {
+      if (!controller.signal.aborted) setResult({ plans });
+    }).catch(() => {
+      if (!controller.signal.aborted) setResult({ error: true });
+    });
+    return () => controller.abort();
+  }, [attempt]);
+
+  function reload() {
+    setResult(null);
+    setAttempt(value => value + 1);
+  }
+
+  function changeSession(next: OperatorSession | null) {
+    setSession(next);
+    if (!next) setEditingKey(null);
+  }
+
+  async function saveComplex(complex: CatalogComplex, name: string, address: string) {
+    if (!session || savingEdit) return;
+    setSavingEdit(true);
+    setEditNotice('');
+    try {
+      const updated = await updateCatalogComplex(session, complex.plans[0].id,
+        { complex_name: complex.name, address: complex.address }, { complex_name: name, address });
+      setEditNotice(`${name} 단지 정보와 연결된 도면 ${count.format(updated)}개를 수정했습니다.`);
+      setEditingKey(null);
+      setFilter('');
+      reload();
+    } catch (error) {
+      if (error instanceof RegistrationError && error.signInAgain) {
+        changeSession(null);
+        setEditNotice(error.message);
+      } else {
+        throw error;
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  const plans = result && 'plans' in result ? result.plans : null;
+  const complexes = useMemo(() => groupComplexes(plans ?? []), [plans]);
+  const query = searchText(filter);
+  const matches = complexes.filter(complex => searchText(`${complex.name} ${complex.address}`).includes(query));
+  const calibrated = plans?.filter(plan => plan.real_width_mm !== null).length ?? 0;
+  const loading = catalogEnabled && result === null;
+
+  return (
+    <div className="min-h-screen bg-neutral-50 text-neutral-900 antialiased">
+      <header className="border-b border-neutral-200 bg-white">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8">
+          <span className="font-bold tracking-tight">PlacePlane</span>
+          <a href={import.meta.env.BASE_URL} className={control}>
+            <ArrowLeft size={16} aria-hidden="true" /> 편집기로 이동
+          </a>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-4 pb-12 pt-8 sm:px-8 sm:pt-12">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight">도면 카탈로그 관리</h1>
+            <p className="mt-2 text-sm leading-relaxed text-neutral-600">등록 단지와 도면을 조회하고, 운영자로 로그인해 단지를 수정하거나 도면을 등록합니다.</p>
+          </div>
+          {catalogEnabled && (
+            <button type="button" className={control} disabled={loading || savingEdit} onClick={reload}>
+              <RefreshCw size={16} aria-hidden="true" /> 새로고침
+            </button>
+          )}
+        </div>
+
+        {catalogEnabled && <CatalogRegistration session={session} setSession={changeSession} savingComplex={savingEdit}
+          onRegistered={() => { setFilter(''); reload(); }} />}
+        <p role="status" className={editNotice ? 'mt-3 text-sm font-medium text-neutral-800' : 'sr-only'}>{editNotice}</p>
+
+        <div role="status" className={loading ? 'mt-8 text-sm text-neutral-600' : 'sr-only'}>
+          {loading ? '등록 도면을 불러오는 중입니다.' : plans ? `단지 ${count.format(matches.length)}곳이 표시됩니다.` : ''}
+        </div>
+        {!catalogEnabled && (
+          <p className="mt-8 rounded-xl border border-neutral-200 bg-white p-5 text-sm">
+            도면 카탈로그가 연결되지 않았습니다. PlacePlane의 Supabase 연결 설정을 확인해주세요.
+          </p>
+        )}
+        {result && 'error' in result && (
+          <p role="alert" className="mt-8 rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-800">
+            등록 도면을 불러오지 못했습니다. 새로고침을 눌러 다시 시도해주세요.
+          </p>
+        )}
+
+        {plans && (
+          <>
+            <dl className="mt-8 grid grid-cols-1 gap-3 min-[480px]:grid-cols-3">
+              <CatalogTotal label="등록 단지" value={complexes.length} unit="곳" />
+              <CatalogTotal label="등록 도면" value={plans.length} unit="개" />
+              <CatalogTotal label="너비가 등록된 도면" value={calibrated} unit="개" />
+            </dl>
+
+            <section aria-labelledby="complex-list" className="mt-8">
+              <h2 id="complex-list" className="text-lg font-semibold">등록 단지</h2>
+              {complexes.length > 0 && (
+                <div className="mb-4 mt-3 max-w-md">
+                  <label htmlFor="admin-filter" className="mb-1.5 block text-sm font-semibold">단지명 또는 주소</label>
+                  <input id="admin-filter" type="search" value={filter} disabled={savingEdit} onChange={event => setFilter(event.target.value)}
+                    className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base sm:text-sm" />
+                </div>
+              )}
+              {matches.length === 0 ? (
+                <p className="mt-3 rounded-xl border border-neutral-200 bg-white p-5 text-sm text-neutral-700">
+                  {complexes.length ? '검색어와 일치하는 단지가 없습니다.' : '등록된 단지가 없습니다.'}
+                </p>
+              ) : (
+                <ul className="mt-3 space-y-3">
+                  {matches.map(complex => <ComplexDetails key={complex.key} complex={complex}>
+                    {session && (editingKey === complex.key ? (
+                      <ComplexEditForm complex={complex} saving={savingEdit} onCancel={() => setEditingKey(null)}
+                        onSave={(name, address) => saveComplex(complex, name, address)} />
+                    ) : (
+                      <div className="border-t border-neutral-200 px-4 py-3">
+                        <button type="button" className={control} disabled={savingEdit} onClick={() => {
+                          setEditNotice('');
+                          setEditingKey(complex.key);
+                        }}>단지 수정</button>
+                      </div>
+                    ))}
+                  </ComplexDetails>)}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function CatalogTotal({ label, value, unit }: { label: string; value: number; unit: string }) {
+  return (
+    <div className="rounded-xl border border-neutral-200 bg-white px-5 py-4">
+      <dt className="text-sm font-medium text-neutral-600">{label}</dt>
+      <dd className="mt-1 text-2xl font-semibold tabular-nums">
+        {count.format(value)}<span className="ms-1 text-sm font-medium text-neutral-600">{unit}</span>
+      </dd>
+    </div>
+  );
+}
+
+function ComplexEditForm({ complex, saving, onCancel, onSave }: {
+  complex: CatalogComplex;
+  saving: boolean;
+  onCancel: () => void;
+  onSave: (name: string, address: string) => Promise<void>;
+}) {
+  const [error, setError] = useState('');
+  const textInput = 'mt-1 block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base sm:text-sm';
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get('complex_name') ?? '').trim();
+    const address = String(fields.get('address') ?? '').trim();
+    if (!name || !address) {
+      setError('단지명과 주소를 입력해주세요.');
+      return;
+    }
+    if (name === complex.name && address === complex.address) {
+      onCancel();
+      return;
+    }
+    setError('');
+    try {
+      await onSave(name, address);
+    } catch (cause) {
+      setError(cause instanceof RegistrationError ? cause.message : '단지 수정 결과를 확인하지 못했습니다. 같은 정보로 다시 시도해주세요.');
+    }
+  }
+
+  return (
+    <form aria-label="단지 정보 수정" onSubmit={submit} className="border-t border-neutral-200 bg-neutral-50 px-4 py-3">
+      <fieldset disabled={saving} className="space-y-3">
+        <p className="text-sm text-neutral-700">저장하면 이 단지의 도면 {count.format(complex.plans.length)}개에 적용됩니다.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-sm font-medium">단지명
+            <input name="complex_name" defaultValue={complex.name} required maxLength={120} className={textInput} />
+          </label>
+          <label className="text-sm font-medium">단지 주소
+            <input name="address" defaultValue={complex.address} required maxLength={200} className={textInput} />
+          </label>
+        </div>
+        {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" className="min-h-11 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white disabled:opacity-50">
+            {saving ? '저장 중…' : '단지 정보 저장'}
+          </button>
+          <button type="button" className={control} onClick={onCancel}>취소</button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
+function ComplexDetails({ complex, children }: { complex: CatalogComplex; children: ReactNode }) {
+  return (
+    <li>
+      <details className="group rounded-xl border border-neutral-200 bg-white">
+        <summary className="flex cursor-pointer list-none items-start gap-3 rounded-xl px-4 py-4 hover:bg-neutral-50 [&::-webkit-details-marker]:hidden">
+          <Building2 size={20} className="mt-0.5 shrink-0 text-neutral-600" aria-hidden="true" />
+          <span className="min-w-0 flex-1 break-words">
+            <span className="block font-semibold">{complex.name}</span>
+            <span className="mt-0.5 block text-sm text-neutral-600">{complex.address}</span>
+          </span>
+          <span className="shrink-0 text-sm tabular-nums text-neutral-600">도면 {count.format(complex.plans.length)}개</span>
+          <ChevronDown size={18} className="mt-0.5 shrink-0 text-neutral-600 group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        {children}
+        <ul className="divide-y divide-neutral-200 border-t border-neutral-200 px-4">
+          {complex.plans.map(plan => (
+            <li key={plan.id} className="grid items-center gap-2 py-3 text-sm sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto]">
+              <div className="min-w-0 break-words">
+                <span className="font-semibold">{plan.plan_type}</span>
+                <span className="ms-2 tabular-nums text-neutral-700">전용 {area.format(plan.exclusive_area_m2)}㎡</span>
+              </div>
+              <span className="tabular-nums text-neutral-700">
+                {plan.real_width_mm === null ? '너비 미등록' : `너비 ${count.format(plan.real_width_mm)} mm`}
+              </span>
+              <a href={getCatalogImageUrl(plan)} target="_blank" rel="noreferrer"
+                className={`${control} justify-self-start`}>
+                이미지 열기<span className="sr-only"> ({plan.plan_type}, 새 탭)</span>
+                <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </li>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode><CatalogAdmin /></StrictMode>,
+);
