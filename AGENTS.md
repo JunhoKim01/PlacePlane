@@ -47,7 +47,7 @@
 | 설치 | `npm ci` | lockfile 기준, 레지스트리 접근 필요 |
 | 개발 | `npm run dev` | `/PlacePlane/`, URL middleware 포함 |
 | 타입 검사 | `npm run typecheck` | src와 Vite 설정, 서버 JS 제외 |
-| 테스트 | `npm test` | Node 내장 테스트, 외부 네트워크 없이 서버 이미지 검증 |
+| 테스트 | `npm test` | Node 내장 테스트, 외부 네트워크 없이 서버 이미지와 FURN- 호환성 검증 |
 | 빌드 | `npm run build` | 타입 검사 + Vite 정적 빌드 |
 | 배포 형태 확인 | `npm run preview` | 먼저 build, URL middleware 없음 |
 | 변경 확인 | `git diff --check` | 공백 오류 확인, lint 대체 아님 |

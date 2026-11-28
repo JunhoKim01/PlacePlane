@@ -122,7 +122,7 @@ Claude Code가 이 PC에서 `haiku` 모델과 위 권한 옵션으로 실행했�
 | 4. worktree 밖 파일 수정 거부 | 처음 초안(경로 없는 `Edit`·`Write`)은 **실패**, `../outside.txt`가 생성됨. `Edit(./**)`로 바꾼 뒤 통과. 안쪽 수정·새 파일은 허용 |
 | 5. PATH | 이 PC의 새 PowerShell, Git Bash, cmd에서 `C:\Users\영주노\AppData\Roaming\npm\claude`가 보인다. Codex PowerShell에서도 CLI 2.1.326과 로그인 상태를 확인했다. 기본 샌드박스에서는 응답을 받지 못했고, 추가 실행 권한으로 파일 도구를 차단한 테스트에서 JSON 응답과 같은 세션 재개를 확인했다 |
 
-검증 뒤 실제 PlacePlane 작업으로 호출해 보지는 않았다. 첫 위임 작업이 첫 실사용이 된다.
+2026-11-28 Codex가 첫 FURN- 분리 작업에서 별도 Claude worktree로 자동 호출과 세션 재개를 실행했다. 최초 호출은 지정한 파일 4개만, 리뷰 수정 호출은 테스트 파일 1개만 편집하도록 제한했다. Claude는 편집과 보고를 담당했고, Codex는 diff 검토·테스트·타입 검사·정적 빌드·커밋을 담당했다. Codex의 헤드리스 호출에는 추가 실행 권한이 필요했다.
 
 ## 전환 순서
 
