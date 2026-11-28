@@ -1,0 +1,7 @@
+project_id = "placeplane"
+
+[functions.shared-projects]
+verify_jwt = false
+
+[functions.catalog-lookup]
+verify_jwt = false
