@@ -12,6 +12,10 @@
 
 ## 최신 공유 상태
 
+2026-11-28 협업 규칙과 기존 기능을 [PR #2](https://github.com/JunhoKim01/PlacePlane/pull/2)로 통합했다. Windows/Linux CI와 [Pages 배포](https://github.com/JunhoKim01/PlacePlane/actions/runs/46150722015)가 통과했다. 저장소와 github-pages 환경에 VITE_SUPABASE_URL 및 VITE_SUPABASE_PUBLISHABLE_KEY 변수가 없어 배포본의 공유 프로젝트와 등록 도면 카탈로그 연결이 남아 있다.
+
+2026-11-28 첫 Claude Code 위임으로 기존 FURN- 인코딩·디코딩을 src/shareCode.ts로 분리했다. Codex가 같은 세션을 재개해 고정 호환성 fixture 수정을 요청했고, 검토한 파일만 인수했다. Windows·Node 22의 깨끗한 Git 스냅샷에서 서버 및 공유 코드 테스트 11개, 타입 검사와 정적 빌드를 통과했다. UI에서 직접 복사·붙여넣기는 이번 자동 검증 범위에 포함하지 않았다.
+
 2026-11-28 통합 소스의 Git 스냅샷에서 Windows·Node 22로 npm ci, 서버 테스트 3개, 타입 검사, 정적 빌드, Deno 카탈로그 대역 테스트 1개를 통과했다. 이번 통합 검증은 자동 검사에 한정해 UI 조작과 운영 Supabase 실호출은 수행하지 않았다.
 
 2026-11-28 [Claude] Codex·Claude Code 역할 분담을 확정해 [협업 규칙](docs/agent-collaboration.md)과 AGENTS.md에 기록하고 `CLAUDE.md`(`@AGENTS.md`)를 추가했다. 이 PC에 Claude Code CLI 2.1.326을 설치하고 `..\placeplane-claude` worktree(`claude/agent-collaboration`)를 만들었다. 사용자 로그인 뒤 헤드리스 호출, 세션 재개, 권한 거부를 검증했다. 경로 없는 `Edit` 허용이 worktree 밖 쓰기를 허용하는 문제를 찾아 `Edit(./**)`로 고쳤다. [호출 검증 기록](docs/agent-collaboration.md#호출-검증-기록--2026-11-28) Codex 브랜치에 협업 규칙 커밋 두 개를 통합했다. Codex에서도 기본 샌드박스에서는 응답을 받지 못했으나, 추가 실행 권한으로 파일 도구를 차단한 단순 호출·JSON 읽기·세션 재개를 확인했다. 실제 수정 위임 검증은 첫 공유 코드 분리에서 진행한다.

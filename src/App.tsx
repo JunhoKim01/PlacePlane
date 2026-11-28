@@ -7,6 +7,7 @@ import FloorPlanUrlDialog from './FloorPlanUrlDialog';
 import FloorPlanCatalogSearch from './FloorPlanCatalogSearch';
 import { copyProjectLink, deleteProject, loadProject, projectCodeFromLink, saveProject, setProjectLink, sharedProjectsEnabled } from './sharedProjects';
 import type { FurnitureItem, ProjectLayout, ProjectRevision, Unit } from '../supabase/functions/_shared/projectData';
+import { decodeShareCode, encodeShareCode } from './shareCode';
 
 type Preset = { name: string; items: FurnitureItem[]; realWidthMm: number; unit: Unit };
 type SavedProject = ProjectRevision & { layout: ProjectLayout; image: Blob };
@@ -454,9 +455,7 @@ export default function App() {
     // (기존 공유 코드 동일)
     if (items.length === 0) { showSystemMessage('error', '공유할 데이터가 없습니다.'); return; }
     try {
-      const packedData = items.map(i => [i.name, i.w, i.h, Math.round(i.x * 10) / 10, Math.round(i.y * 10) / 10, i.rotation, i.color]);
-      const encoded = btoa(encodeURIComponent(JSON.stringify(packedData)));
-      const finalCode = `FURN-${encoded}`;
+      const finalCode = encodeShareCode(items);
       setShareCode(finalCode);
       const textArea = document.createElement("textarea");
       textArea.value = finalCode;
@@ -472,15 +471,7 @@ export default function App() {
     // (기존 로드 코드 동일)
     if (!shareCode.trim()) { showSystemMessage('error', '코드를 입력해주세요.'); return; }
     try {
-      if (!shareCode.startsWith('FURN-')) throw new Error("유효하지 않은 코드입니다.");
-      const encoded = shareCode.replace('FURN-', '');
-      const decodedJson = decodeURIComponent(atob(encoded));
-      const unpackedData = JSON.parse(decodedJson);
-      if (!Array.isArray(unpackedData)) throw new Error("잘못된 구조입니다.");
-      const restoredItems = unpackedData.map(t => {
-        if (t.length !== 7) throw new Error("데이터 규격 오류");
-        return { id: Date.now().toString() + Math.random().toString(36).substr(2, 5), name: t[0], w: t[1], h: t[2], x: t[3], y: t[4], rotation: t[5], color: t[6] };
-      });
+      const restoredItems = decodeShareCode(shareCode);
       setItems(restoredItems);
       showSystemMessage('success', '배치를 불러왔습니다.');
       setShareCode(''); setIsShareModalOpen(false);
