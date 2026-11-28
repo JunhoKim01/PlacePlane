@@ -120,13 +120,13 @@ Claude Code가 이 PC에서 `haiku` 모델과 위 권한 옵션으로 실행했�
 | 2. `--resume` 세션 재개 | 통과. 같은 `session_id`로 앞 대화 내용을 기억 |
 | 3. 허용 안 한 명령·`.env*` 읽기 거부 | 통과. `git add`, `git commit`, 작업 위치와 형제 폴더의 `.env` 읽기가 거부되고 `permission_denials`에 기록. `git status`는 허용 |
 | 4. worktree 밖 파일 수정 거부 | 처음 초안(경로 없는 `Edit`·`Write`)은 **실패**, `../outside.txt`가 생성됨. `Edit(./**)`로 바꾼 뒤 통과. 안쪽 수정·새 파일은 허용 |
-| 5. PATH | 이 PC의 새 PowerShell, Git Bash, cmd에서 `C:\Users\영주노\AppData\Roaming\npm\claude`가 보인다. Codex 실행 환경(샌드박스, PowerShell 실행 정책, 네트워크 허용) 안에서의 실행과 JSON 읽기는 **Codex가 직접 확인해야 한다** |
+| 5. PATH | 이 PC의 새 PowerShell, Git Bash, cmd에서 `C:\Users\영주노\AppData\Roaming\npm\claude`가 보인다. Codex PowerShell에서도 CLI 2.1.326과 로그인 상태를 확인했다. 기본 샌드박스에서는 응답을 받지 못했고, 추가 실행 권한으로 파일 도구를 차단한 테스트에서 JSON 응답과 같은 세션 재개를 확인했다 |
 
 검증 뒤 실제 PlacePlane 작업으로 호출해 보지는 않았다. 첫 위임 작업이 첫 실사용이 된다.
 
 ## 전환 순서
 
 1. **공통 출발점:** Codex가 `codex/shared-projects`와 이 규칙 커밋(`claude/agent-collaboration`)을 통합해 push하고 PR을 거쳐 main에 머지한다.
-2. **CLI 검증:** 사용자 로그인 뒤 위 검증 항목을 확인하고 자동 호출 명령을 확정한다. 그 전에는 수동 인수인계를 쓴다.
+2. **CLI 검증:** Codex에서 호출과 세션 재개를 확인했다. 수정 위임에 필요한 실행 권한과 파일 범위 제한은 첫 작업에서 확인하며, 자동 호출이 불가능하면 수동 인수인계를 사용한다.
 3. **첫 위임:** Codex가 지시서를 쓴다. 범위는 **공유 코드 인코딩·디코딩 분리와 기존 `FURN-` 호환성 테스트 한 건**이다. 이 PR에서 `App.tsx`의 단독 수정 담당은 Claude Code다. Codex는 이 PR이 머지될 때까지 `App.tsx` 수정을 미루고, 파일이 겹치지 않는 관리 화면 작업은 병행할 수 있다.
 4. **후속:** 저장소 읽기 분리(동작 보존)와 저장 형식 검증 강화·잘못된 너비 입력 처리(동작 변경)는 별도 PR로 나눈다. 두 점 보정은 이미 `src/floorPlanCalibration.ts` 공용 모듈을 쓴다.
