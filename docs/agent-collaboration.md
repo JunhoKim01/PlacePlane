@@ -94,27 +94,35 @@ npm ci
 - 검증 전에 `npm ci`로 의존성을 설치한다. `.env*`는 Git 제외 파일이라 새 worktree에 없으며, 복사하지 않는다.
 - 2026-11-28 Claude Code가 `..\placeplane-claude`에 `claude/agent-collaboration` 브랜치로 만들고 `npm ci`를 실행했다.
 
-## 자동 호출 명령 (초안)
+## 자동 호출 명령
 
-2026-11-28 이 PC에 Claude Code CLI 2.1.326(npm `stable`)을 설치하고 `claude --help`에서 아래 옵션의 존재를 확인했다. **실제 호출·재개·권한 거부는 아직 검증하지 못했다.** CLI가 로그인되지 않아 `Not logged in` 오류가 났다. 사용자가 `claude`를 실행해 로그인한 뒤, 작은 작업으로 검증하고 이 절을 확정한다.
+이 PC의 Claude Code CLI 2.1.326(npm `stable`)으로 2026-11-28에 검증한 명령이다. 검증 결과는 [아래](#호출-검증-기록--2026-11-28)에 있다.
 
 ```powershell
 Set-Location ..\placeplane-claude
-Get-Content ..\placeplane-briefs\<작업>.md -Raw | claude -p "표준 입력의 지시서대로 작업하고, 지시서의 보고 형식으로 답하라. 커밋하지 마라." --output-format json --permission-mode dontAsk --permission-prompts none --tools "Read,Edit,Write,Glob,Grep,Bash" --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(npm ci)" "Bash(npm test)" "Bash(npm run typecheck)" "Bash(npm run build)" "Bash(git status *)" "Bash(git diff *)" "Bash(git log *)" --disallowedTools "Read(**/.env*)" "Bash(git add *)" "Bash(git commit *)" "Bash(git push *)" "Bash(git reset *)" "Bash(git checkout *)" "Bash(git switch *)" "Bash(git rebase *)" "Bash(git branch *)" "Bash(git worktree *)"
+Get-Content ..\placeplane-briefs\<작업>.md -Raw | claude -p "표준 입력의 지시서대로 작업하고, 지시서의 보고 형식으로 답하라. 커밋하지 마라." --output-format json --permission-mode dontAsk --permission-prompts none --tools "Read,Edit,Write,Glob,Grep,Bash" --allowedTools "Read" "Glob" "Grep" "Edit(./**)" "Bash(npm ci)" "Bash(npm test)" "Bash(npm run typecheck)" "Bash(npm run build)" "Bash(git status *)" "Bash(git diff *)" "Bash(git log *)" --disallowedTools "Read(//**/.env*)" "Read(**/.env*)" "Bash(git add *)" "Bash(git commit *)" "Bash(git push *)" "Bash(git reset *)" "Bash(git checkout *)" "Bash(git switch *)" "Bash(git rebase *)" "Bash(git branch *)" "Bash(git worktree *)"
 ```
 
+- **파일 수정은 반드시 `Edit(./**)`로 허용한다.** 경로 없는 `Edit`·`Write`를 허용하면 worktree 밖(`../outside.txt`)에도 파일이 써지는 것을 검증에서 확인했다. `Edit(./**)`는 실행 위치(worktree) 안의 수정과 새 파일 생성만 허용한다.
 - `--permission-mode dontAsk`와 `--permission-prompts none`: 허용 목록에 없는 동작은 묻지 않고 거부한다. `bypassPermissions`는 쓰지 않는다.
-- 권한 규칙은 1차 방어다. 접두어 규칙이 뒤에 붙는 옵션까지 막지 못할 수 있으므로 최종 확인은 Codex의 diff 검토로 한다.
-- 결과 JSON의 `session_id`를 저장하고, 후속 지시는 같은 옵션에 `--resume <session_id>`를 붙인다.
+- `.env*` 읽기는 worktree 안(`**/.env*`)과 절대 경로(`//**/.env*`) 양쪽에서 거부한다.
+- 권한 규칙은 1차 방어다. 접두어 규칙이 뒤에 붙는 옵션까지 막지 못할 수 있고, 허용한 `npm` 스크립트는 실행 위치 밖에도 쓸 수 있다. `Read`는 `.env*` 외의 worktree 밖 파일도 읽을 수 있다. 최종 확인은 Codex의 diff 검토로 한다.
+- 결과 JSON의 `session_id`를 저장하고, 후속 지시는 같은 옵션에 `--resume <session_id>`를 붙인다. 거부된 동작은 결과 JSON의 `permission_denials`에 남으므로 Codex가 함께 확인한다.
 - `--max-turns`는 이 버전의 도움말에 없다. 실행 시간은 호출하는 쪽 셸의 timeout으로 제한한다.
 
-### 확정 전 검증 항목
+### 호출 검증 기록 (2026-11-28)
 
-1. 로그인 뒤 단순 호출이 `is_error: false`로 끝나는가
-2. `--resume`이 같은 `session_id`로 앞 대화를 기억하는가
-3. 허용하지 않은 Bash 명령(예: `git add`)과 `.env*` 읽기가 거부되어 결과 JSON의 `permission_denials`에 남는가
-4. worktree 밖 파일 수정이 거부되는가
-5. Codex 셸에서 PATH에 `claude`가 보이고, 결과 JSON을 읽을 수 있는가
+Claude Code가 이 PC에서 `haiku` 모델과 위 권한 옵션으로 실행했다. 권한 시험은 가짜 `.env`를 둔 임시 Git 저장소에서 했다.
+
+| 항목 | 결과 |
+| --- | --- |
+| 1. 로그인 뒤 단순 호출 | 통과. `is_error: false` |
+| 2. `--resume` 세션 재개 | 통과. 같은 `session_id`로 앞 대화 내용을 기억 |
+| 3. 허용 안 한 명령·`.env*` 읽기 거부 | 통과. `git add`, `git commit`, 작업 위치와 형제 폴더의 `.env` 읽기가 거부되고 `permission_denials`에 기록. `git status`는 허용 |
+| 4. worktree 밖 파일 수정 거부 | 처음 초안(경로 없는 `Edit`·`Write`)은 **실패**, `../outside.txt`가 생성됨. `Edit(./**)`로 바꾼 뒤 통과. 안쪽 수정·새 파일은 허용 |
+| 5. PATH | 이 PC의 새 PowerShell, Git Bash, cmd에서 `C:\Users\영주노\AppData\Roaming\npm\claude`가 보인다. Codex 실행 환경(샌드박스, PowerShell 실행 정책, 네트워크 허용) 안에서의 실행과 JSON 읽기는 **Codex가 직접 확인해야 한다** |
+
+검증 뒤 실제 PlacePlane 작업으로 호출해 보지는 않았다. 첫 위임 작업이 첫 실사용이 된다.
 
 ## 전환 순서
 

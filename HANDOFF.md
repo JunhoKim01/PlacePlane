@@ -12,7 +12,7 @@
 
 ## 최신 공유 상태
 
-2026-11-28 [Claude] Codex·Claude Code 역할 분담을 확정해 [협업 규칙](docs/agent-collaboration.md)과 AGENTS.md에 기록하고 `CLAUDE.md`(`@AGENTS.md`)를 추가했다. 이 PC에 Claude Code CLI 2.1.326을 설치하고 `..\placeplane-claude` worktree(`claude/agent-collaboration`)를 만들었다. CLI가 로그인되지 않아 헤드리스 호출·재개·권한 거부는 미검증이며, 그 전에는 수동 인수인계를 쓴다. 다음은 Codex의 통합·PR과 첫 위임(공유 코드 분리)이다.
+2026-11-28 [Claude] Codex·Claude Code 역할 분담을 확정해 [협업 규칙](docs/agent-collaboration.md)과 AGENTS.md에 기록하고 `CLAUDE.md`(`@AGENTS.md`)를 추가했다. 이 PC에 Claude Code CLI 2.1.326을 설치하고 `..\placeplane-claude` worktree(`claude/agent-collaboration`)를 만들었다. 사용자 로그인 뒤 헤드리스 호출, 세션 재개, 권한 거부를 검증했다. 경로 없는 `Edit` 허용이 worktree 밖 쓰기를 허용하는 문제를 찾아 `Edit(./**)`로 고쳤다. [호출 검증 기록](docs/agent-collaboration.md#호출-검증-기록--2026-11-28) Codex 실행 환경에서의 호출은 미확인이며, 확인 전에는 수동 인수인계를 쓴다. 다음은 Codex의 통합·PR과 첫 위임(공유 코드 분리)이다.
 
 2026-11-28 사용자 지시에 따라 PlacePlane의 로컬 커밋 시점과 범위를 에이전트가 정하는 규칙을 기록했다. [브랜치와 작업 완료 기준](AGENTS.md#브랜치와-작업-완료-기준)
 
