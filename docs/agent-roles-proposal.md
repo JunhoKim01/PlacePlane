@@ -1,6 +1,6 @@
 # Claude Code · Codex 역할 분담 제안 (검토용 초안)
 
-작성일: 2026-11-28. 작성: Claude Code. 상태: **제안 단계.** Codex 검토와 사용자 확정 전이며 [AGENTS.md](../AGENTS.md)에는 아직 반영하지 않았다.
+작성일: 2026-11-28. 작성: Claude Code. 상태: **확정됨, 검토 기록으로 보존.** 아래 본문은 초안이며 리뷰를 거쳐 일부가 바뀌었다. 현재 규칙은 [협업 규칙](agent-collaboration.md)과 [AGENTS.md](../AGENTS.md#에이전트-역할-분담)를 따른다.
 
 ## 원칙
 

@@ -12,6 +12,8 @@
 
 ## 최신 공유 상태
 
+2026-11-28 [Claude] Codex·Claude Code 역할 분담을 확정해 [협업 규칙](docs/agent-collaboration.md)과 AGENTS.md에 기록하고 `CLAUDE.md`(`@AGENTS.md`)를 추가했다. 이 PC에 Claude Code CLI 2.1.326을 설치하고 `..\placeplane-claude` worktree(`claude/agent-collaboration`)를 만들었다. CLI가 로그인되지 않아 헤드리스 호출·재개·권한 거부는 미검증이며, 그 전에는 수동 인수인계를 쓴다. 다음은 Codex의 통합·PR과 첫 위임(공유 코드 분리)이다.
+
 2026-11-28 사용자 지시에 따라 PlacePlane의 로컬 커밋 시점과 범위를 에이전트가 정하는 규칙을 기록했다. [브랜치와 작업 완료 기준](AGENTS.md#브랜치와-작업-완료-기준)
 
 2026-11-28 `/admin`에 운영자용 등록 단지명·주소 수정 폼을 추가했다. 연결된 PlacePlane Supabase에 단지 수정 RPC 마이그레이션을 적용했고 롤백되는 SQL 검사로 권한, 충돌, 일괄 수정, 재시도 및 공개 검색을 검증했다. Chrome 헤드리스 모의 검증, 타입 검사, 정적 빌드와 서버 테스트도 통과했다. GitHub Pages 프런트엔드 배포는 미진행이다. [등록 단지 정보 수정](docs/floor-plan-catalog.md#등록-단지-정보-수정)

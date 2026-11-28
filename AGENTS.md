@@ -55,6 +55,16 @@
 
 `.github/workflows/ci.yml`은 PR 및 main push에서 Windows/Linux의 테스트·빌드를 실행한다. `.github/workflows/deploy.yml`은 main push/수동 실행 시 Pages에 배포한다. 두 workflow는 독립적이므로 main 직접 push에서 CI 실패가 배포를 막는 것은 아니다. PR의 필수 검사 설정으로 merge를 보호하는 절차는 [클라우드 인수인계](docs/cloud-workflow.md)에 있다.
 
+## 에이전트 역할 분담
+
+세부 절차·지시서 형식·호출 명령은 [협업 규칙](docs/agent-collaboration.md)이 원본이다.
+
+- Codex는 오케스트레이터로서 요청 분해, 지시서 작성, Claude Code 호출·검토, 통합, 스테이징·커밋, push·PR·머지와 프론트엔드 UI/UX를 맡는다.
+- Claude Code는 데이터 계약, 화면 밖 로직 모듈, 서버·Supabase 코드와 마이그레이션 작성, 회귀 테스트, CI 설정, 실호출 재현 절차와 분석을 맡는다.
+- 두 영역을 함께 바꾸는 작업은 지시서에 기준 SHA, 수정 가능 파일, 파일별 단독 수정 담당을 적는다. 상대 영역은 직접 고치지 않는다.
+- 헤드리스로 위임된 Claude Code는 커밋, push, 운영 Supabase 적용, 인증된 외부 API 실호출, `.env*` 로드를 하지 않는다. 운영 작업은 사용자가 허용한 범위에서 Codex가 실행한다. 사용자가 Claude Code와 직접 대화하며 대상과 범위를 명시해 허용한 경우만 예외다.
+- 브랜치는 `codex/…`, `claude/…`로 나누고 한 브랜치는 한 에이전트만 커밋한다. `HANDOFF.md`는 PR을 통합하는 에이전트가 최종 갱신한다.
+
 ## 브랜치와 작업 완료 기준
 
 - 기본적으로 작업별 별도 브랜치/PR을 사용한다. 이어받은 미완료 브랜치가 있으면 먼저 그 상태와 목적을 확인한다. main 직접 push, 무관한 변경 포함, 강제 push를 피한다.
