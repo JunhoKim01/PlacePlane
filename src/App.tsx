@@ -7,6 +7,8 @@ import FloorPlanUrlDialog from './FloorPlanUrlDialog';
 import FloorPlanCatalogSearch from './FloorPlanCatalogSearch';
 import type { CatalogFloorPlan } from './floorPlanCatalog';
 import { readDraftCatalogCalibrations, writeDraftCatalogCalibrations } from './catalogCalibrationStorage';
+import { readDraftFloorPlan, writeDraftFloorPlan } from './draftFloorPlanStorage';
+import type { DraftFloorPlan } from './draftFloorPlanStorage';
 import { copyProjectLink, createProjectCode, deleteProject, loadProject, ProjectError, projectCodeFromLink, saveProject, setProjectLink, sharedProjectsEnabled } from './sharedProjects';
 import { isProjectLayout, MAX_CATALOG_CALIBRATIONS, PROJECT_IMAGE_TYPES } from '../supabase/functions/_shared/projectData';
 import type { FurnitureItem, ProjectLayout, ProjectRevision, Unit } from '../supabase/functions/_shared/projectData';
@@ -26,7 +28,12 @@ function calibrationForCurrentPlan(overrides: CatalogCalibrationOverrides, planI
 
 export default function App() {
   const [storageLoaded, setStorageLoaded] = useState(false);
-  const [floorPlan, setFloorPlan] = useState<{ blob: Blob; url: string; catalogPlanId?: string } | null>(null);
+  const [floorPlan, setFloorPlan] = useState<(DraftFloorPlan & { url: string }) | null>(null);
+  const [restoringDraftPlan, setRestoringDraftPlan] = useState(() => projectCodeFromLink() === null);
+  const [savingDraftPlan, setSavingDraftPlan] = useState(false);
+  const [draftPlanError, setDraftPlanError] = useState('');
+  const storedDraftPlan = useRef(false);
+  const writingDraftPlan = useRef(false);
   const [catalogCalibrations, setCatalogCalibrations] = useState<CatalogCalibrationOverrides>(() =>
     projectCodeFromLink() === null ? readDraftCatalogCalibrations() : EMPTY_CATALOG_CALIBRATIONS);
   const bgImage = floorPlan?.url ?? null;
@@ -69,7 +76,7 @@ export default function App() {
   const projectImage = floorPlan?.blob ?? null;
   const canCreateProject = projectImage !== null || items.length > 0;
   const showCanvas = canCreateProject || savedProject !== null;
-  const editorBlocked = projectBusy === 'load' || projectBusy === 'delete'
+  const editorBlocked = restoringDraftPlan || savingDraftPlan || projectBusy === 'load' || projectBusy === 'delete'
     || (projectCode === null ? projectBusy === 'save' : savedProject === null);
   const projectDirty = savedProject !== null && (projectImage !== savedProject.image
     || projectName.trim() !== savedProject.layout.name || items !== savedProject.layout.items
@@ -84,6 +91,7 @@ export default function App() {
     const controller = new AbortController();
     const code = projectCodeFromLink();
     if (code !== null) void restoreProject(code, controller.signal);
+    else void restoreDraftPlan(controller.signal);
     const reloadOnHashChange = () => location.reload();
     window.addEventListener('hashchange', reloadOnHashChange);
     return () => {
@@ -91,6 +99,21 @@ export default function App() {
       window.removeEventListener('hashchange', reloadOnHashChange);
     };
   }, []);
+
+  async function restoreDraftPlan(signal: AbortSignal) {
+    try {
+      const plan = await readDraftFloorPlan();
+      if (signal.aborted || !plan) return;
+      storedDraftPlan.current = true;
+      const url = await prepareFloorPlan(plan.blob);
+      if (signal.aborted) URL.revokeObjectURL(url);
+      else setFloorPlan({ ...plan, url });
+    } catch {
+      if (!signal.aborted) setDraftPlanError('저장된 도면을 불러올 수 없습니다. 도면을 다시 적용해주세요.');
+    } finally {
+      if (!signal.aborted) setRestoringDraftPlan(false);
+    }
+  }
 
   // 일반 편집기의 마지막 배치와 설정을 불러온다.
   useEffect(() => {
@@ -135,7 +158,7 @@ export default function App() {
     });
     observer.observe(containerRef.current);
     return () => observer.disconnect();
-  }, [showCanvas, bgImage]);
+  }, [showCanvas, bgImage, restoringDraftPlan]);
 
   // 전역 드래그 핸들러
   useEffect(() => {
@@ -291,7 +314,7 @@ export default function App() {
   }, [projectBusy, projectCode, projectDirty, savedProject, canCreateProject, projectName, items, realWidthMm, unit,
     projectImage, catalogPlanId, catalogCalibrations]);
 
-  const projectEditing = Boolean(draggingItem || isCalibrating || isImportingImage);
+  const projectEditing = Boolean(draggingItem || isCalibrating || isImportingImage || restoringDraftPlan || savingDraftPlan);
   useEffect(() => {
     if (!projectDirty || projectBusy || projectSaveFailed || projectEditing) return;
     const timer = window.setTimeout(() => void handleProjectSave('update'), PROJECT_AUTOSAVE_DELAY_MS);
@@ -299,14 +322,14 @@ export default function App() {
   }, [projectDirty, projectBusy, projectSaveFailed, projectEditing, handleProjectSave]);
 
   useEffect(() => {
-    if (!projectDirty && projectBusy !== 'save') return;
+    if (!projectDirty && projectBusy !== 'save' && !savingDraftPlan) return;
     function warnUnsaved(event: BeforeUnloadEvent) {
       event.preventDefault();
       event.returnValue = true;
     }
     window.addEventListener('beforeunload', warnUnsaved);
     return () => window.removeEventListener('beforeunload', warnUnsaved);
-  }, [projectDirty, projectBusy]);
+  }, [projectDirty, projectBusy, savingDraftPlan]);
 
   function leaveProject() {
     if (savingProject.current) return;
@@ -344,7 +367,23 @@ export default function App() {
     }
   }
 
+  async function persistDraftPlan(plan: DraftFloorPlan | null): Promise<boolean> {
+    writingDraftPlan.current = true;
+    setSavingDraftPlan(true);
+    try {
+      await writeDraftFloorPlan(plan);
+      storedDraftPlan.current = plan !== null;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      writingDraftPlan.current = false;
+      setSavingDraftPlan(false);
+    }
+  }
+
   const importFloorPlan = async (blob: Blob, catalogPlan?: CatalogFloorPlan): Promise<boolean> => {
+    if (editorBlocked || writingDraftPlan.current) return false;
     const request = ++imageRequestRef.current;
     setIsImportingImage(true);
     try {
@@ -353,8 +392,22 @@ export default function App() {
         URL.revokeObjectURL(imageUrl);
         return false;
       }
+      const plan = { blob, catalogPlanId: catalogPlan?.id };
+      if (projectCode === null) {
+        const stored = await persistDraftPlan(plan);
+        if (request !== imageRequestRef.current) {
+          URL.revokeObjectURL(imageUrl);
+          return false;
+        }
+        if (!stored && storedDraftPlan.current) {
+          URL.revokeObjectURL(imageUrl);
+          setDraftPlanError('새 도면을 브라우저에 저장하지 못했습니다. 기존 도면을 유지했습니다.');
+          return false;
+        }
+        setDraftPlanError(stored ? '' : '도면을 브라우저에 저장하지 못했습니다. 새로고침하면 이 도면이 사라질 수 있습니다.');
+      }
       const customWidth = catalogPlan ? catalogCalibrations[catalogPlan.id] : undefined;
-      setFloorPlan({ url: imageUrl, blob, catalogPlanId: catalogPlan?.id });
+      setFloorPlan({ ...plan, url: imageUrl });
       if (catalogPlan) setRealWidthMm(customWidth ?? catalogPlan.real_width_mm ?? DEFAULT_PLAN_WIDTH_MM);
       setDraggingItem(null);
       setCaptureDataUrl(null);
@@ -422,19 +475,27 @@ export default function App() {
     setItems(items.map(item => item.id === id ? { ...item, color } : item));
   };
 
-  const resetAllData = () => {
+  const resetAllData = async () => {
+    if (editorBlocked || writingDraftPlan.current) return;
     imageRequestRef.current += 1;
     setIsImportingImage(false);
+    if (projectCode === null && storedDraftPlan.current && !await persistDraftPlan(null)) {
+      setDraftPlanError('브라우저에 저장된 도면을 지우지 못했습니다. 캔버스 비우기를 다시 시도해주세요.');
+      return;
+    }
+    setDraftPlanError('');
     setFloorPlan(null);
     setItems([]);
-    setRealWidthMm(12000);
+    setRealWidthMm(DEFAULT_PLAN_WIDTH_MM);
     setShareCode('');
     setUnit('cm');
     cancelCalibration();
     if (projectCode === null) {
-      localStorage.removeItem('furniture-sim-items');
-      localStorage.removeItem('furniture-sim-width');
-      localStorage.removeItem('furniture-sim-unit');
+      try {
+        localStorage.removeItem('furniture-sim-items');
+        localStorage.removeItem('furniture-sim-width');
+        localStorage.removeItem('furniture-sim-unit');
+      } catch { /* Browser storage may be unavailable. */ }
     }
     showSystemMessage('success', '현재 캔버스가 초기화되었습니다.');
   };
@@ -791,6 +852,13 @@ export default function App() {
         </section>
       )}
 
+      {projectCode === null && draftPlanError && (
+        <p role="alert" className="border-b border-amber-200 bg-amber-50 px-6 py-2 text-sm text-amber-900">{draftPlanError}</p>
+      )}
+      {savingDraftPlan && <p role="status" className="border-b border-neutral-200 bg-white px-6 py-2 text-xs text-neutral-600">
+        브라우저에 도면 변경을 저장하는 중입니다.
+      </p>}
+
       {/* 하단 메인 작업 영역 (좌측 사이드바 + 우측 캔버스) */}
       <div inert={editorBlocked} className="flex-1 flex overflow-hidden">
         
@@ -799,17 +867,17 @@ export default function App() {
           {/* 캘리브레이션 활성화 시 사이드바 차단 오버레이 */}
           {isCalibrating && <div className="absolute inset-0 bg-white/60 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto"><p className="text-sm font-bold text-neutral-600">캘리브레이션 진행 중...</p></div>}
 
-          <FloorPlanCatalogSearch disabled={isCalibrating || isImportingImage} onApply={importFloorPlan} />
+          <FloorPlanCatalogSearch disabled={isCalibrating || isImportingImage || savingDraftPlan} onApply={importFloorPlan} />
           
           <div className="flex justify-between items-center mb-4 flex-shrink-0">
             <h2 className="text-sm font-bold text-neutral-700">도구 모음</h2>
-            <button onClick={resetAllData} className="text-[10px] text-neutral-400 hover:text-red-500 underline underline-offset-2 transition-colors">캔버스 비우기</button>
+            <button onClick={() => void resetAllData()} disabled={savingDraftPlan} className="text-[10px] text-neutral-400 hover:text-red-500 underline underline-offset-2 transition-colors disabled:opacity-50">캔버스 비우기</button>
           </div>
 
           {/* 1. 컴팩트 설정 영역 */}
           <div className="mb-5 bg-neutral-50 rounded-lg border border-neutral-200 p-3 flex-shrink-0 space-y-3">
             <h2 className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">도면 기본 설정</h2>
-            {import.meta.env.DEV && <button onClick={() => setIsUrlDialogOpen(true)} className="w-full rounded-md bg-blue-600 text-white py-2 text-xs font-semibold hover:bg-blue-700">네이버 도면 URL로 가져오기</button>}
+            {import.meta.env.DEV && <button onClick={() => setIsUrlDialogOpen(true)} disabled={savingDraftPlan} className="w-full rounded-md bg-blue-600 text-white py-2 text-xs font-semibold hover:bg-blue-700 disabled:opacity-50">네이버 도면 URL로 가져오기</button>}
             <div className="flex space-x-2">
               <div className="flex bg-neutral-200/50 p-0.5 rounded-md flex-1">
                 <button onClick={() => setUnit('cm')} className={`flex-1 py-1 text-xs font-medium rounded transition-colors ${unit === 'cm' ? 'bg-white shadow-sm text-neutral-800' : 'text-neutral-500 hover:text-neutral-700'}`}>cm</button>
@@ -818,7 +886,7 @@ export default function App() {
               <label className="flex-1 flex items-center justify-center bg-white border border-neutral-300 rounded-md cursor-pointer hover:bg-neutral-50 transition-colors px-2">
                 <Upload className="w-3.5 h-3.5 text-neutral-500 mr-1.5" />
                 <span className="text-xs text-neutral-600 font-medium">도면 변경</span>
-                <input type="file" className="hidden" accept="image/*" onChange={handleImageUpload} />
+                <input type="file" className="hidden" accept="image/*" disabled={savingDraftPlan} onChange={handleImageUpload} />
               </label>
             </div>
             
@@ -887,7 +955,9 @@ export default function App() {
 
         {/* 오른쪽 메인: 도면 및 시뮬레이션 영역 */}
         <div className="flex-1 overflow-hidden relative flex items-center justify-center p-8 bg-neutral-200/50">
-          {!showCanvas ? (
+          {restoringDraftPlan ? (
+            <p className="text-sm text-neutral-600">로컬 초안의 도면을 불러오는 중입니다.</p>
+          ) : !showCanvas ? (
             <div className="text-center text-neutral-400 flex flex-col items-center">
               <Move className="w-16 h-16 mb-4 text-neutral-300" />
               <p className="text-lg font-medium">왼쪽에서 도면이나 가구를 추가하세요.</p>

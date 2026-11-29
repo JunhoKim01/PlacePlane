@@ -24,6 +24,7 @@
 
 - 가구: `{ id, name, w, h, x, y, rotation, color }`. `w`, `h`, `realWidthMm`는 mm, `x/y`는 도면 너비/높이에 대한 중심점 백분율, `rotation`은 도 단위. UI 단위 `cm | mm`는 표시/입력 변환용이다.
 - 로컬 초안의 localStorage 키: `furniture-sim-items`, `furniture-sim-width`, `furniture-sim-unit`, `furniture-sim-catalog-calibrations`. 마지막 키는 등록 도면 ID별 맞춤 보정 너비(mm)를 담는다. 공유 프로젝트는 도면 ID와 맞춤 보정값을 프로젝트 레이아웃에 저장한다.
+- 로컬 초안의 도면 원본 Blob과 등록 도면 ID는 `src/draftFloorPlanStorage.ts`를 통해 IndexedDB에 저장한다. 같은 브라우저 주소에서 새로고침하면 복원하며, 캔버스 비우기는 저장된 도면도 제거한다.
 - 공유 코드: `FURN-` + `btoa(encodeURIComponent(JSON.stringify(rows)))`. 행 순서는 `[name,w,h,x,y,rotation,color]`, x/y는 소수점 첫째 자리까지. 이미지·보정 너비·단위·ID는 포함되지 않는다. 읽을 때 ID를 재생성한다.
 - 이미지 중계: GET `/PlacePlane/api/floor-plan/image?url=...` (또는 `/api/floor-plan/image`). 성공은 이미지 bytes, 실패는 JSON `{ error: string }`. 현재 400/405/429/502를 사용하며 upstream 429도 502 메시지로 전달된다.
 - URL 중계는 HTTPS, 정확한 `landthumb-phinf.pstatic.net` 호스트, 자격 증명 없음, 비표준 포트 없음, 리다이렉트 거부를 유지한다. 20MiB 스트림 제한·15초 timeout·동시 요청 3개를 완화하지 않는다. 브라우저 디코딩은 4천만 픽셀 제한도 적용한다.
