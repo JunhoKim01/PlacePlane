@@ -1,15 +1,18 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useCallback, useState, useRef, useEffect } from 'react';
 import { Plus, RotateCw, Trash2, Upload, Move, Info, Copy, Download, Share2, X, Crosshair, Camera } from 'lucide-react';
 import { prepareFloorPlan } from './floorPlanImage';
 import { calibratedWidthMm } from './floorPlanCalibration';
 import type { CalibrationPoint } from './floorPlanCalibration';
 import FloorPlanUrlDialog from './FloorPlanUrlDialog';
 import FloorPlanCatalogSearch from './FloorPlanCatalogSearch';
-import { copyProjectLink, deleteProject, loadProject, projectCodeFromLink, saveProject, setProjectLink, sharedProjectsEnabled } from './sharedProjects';
+import { copyProjectLink, createProjectCode, deleteProject, loadProject, ProjectError, projectCodeFromLink, saveProject, setProjectLink, sharedProjectsEnabled } from './sharedProjects';
+import { isProjectLayout, PROJECT_IMAGE_TYPES } from '../supabase/functions/_shared/projectData';
 import type { FurnitureItem, ProjectLayout, ProjectRevision, Unit } from '../supabase/functions/_shared/projectData';
 import { decodeShareCode, encodeShareCode } from './shareCode';
 
-type SavedProject = ProjectRevision & { layout: ProjectLayout; image: Blob };
+type ProjectSnapshot = { layout: ProjectLayout; image: Blob | null };
+type SavedProject = ProjectSnapshot & ProjectRevision;
+const PROJECT_AUTOSAVE_DELAY_MS = 1000;
 const DEFAULT_PLAN_WIDTH_MM = 12000;
 
 export default function App() {
@@ -46,10 +49,18 @@ export default function App() {
   const [savedProject, setSavedProject] = useState<SavedProject | null>(null);
   const [projectStatus, setProjectStatus] = useState('');
   const [projectError, setProjectError] = useState('');
+  const [projectSaveFailed, setProjectSaveFailed] = useState(false);
+  const pendingCreation = useRef<(ProjectSnapshot & { code: string }) | null>(null);
+  const savingProject = useRef(false);
   const [projectBusy, setProjectBusy] = useState<'load' | 'save' | 'delete' | null>(() =>
     projectCodeFromLink() !== null ? 'load' : null);
-  const projectLayout = { name: projectName.trim(), items, realWidthMm, unit };
-  const editorBlocked = projectBusy !== null || (projectCode !== null && savedProject === null);
+  const projectImage = floorPlan?.blob ?? null;
+  const canCreateProject = projectImage !== null || items.length > 0;
+  const showCanvas = canCreateProject || savedProject !== null;
+  const editorBlocked = projectBusy === 'load' || projectBusy === 'delete' || (projectCode !== null && savedProject === null);
+  const projectDirty = savedProject !== null && (projectImage !== savedProject.image
+    || projectName.trim() !== savedProject.layout.name || items !== savedProject.layout.items
+    || realWidthMm !== savedProject.layout.realWidthMm || unit !== savedProject.layout.unit);
 
   useEffect(() => () => { if (bgImage) URL.revokeObjectURL(bgImage); }, [bgImage]);
   useEffect(() => () => { imageRequestRef.current += 1; }, []);
@@ -105,7 +116,7 @@ export default function App() {
     });
     observer.observe(containerRef.current);
     return () => observer.disconnect();
-  }, [bgImage]);
+  }, [showCanvas, bgImage]);
 
   // 전역 드래그 핸들러
   useEffect(() => {
@@ -179,14 +190,14 @@ export default function App() {
     setProjectError('');
     try {
       const { layout, image, revision } = await loadProject(code, signal);
-      const url = await prepareFloorPlan(image);
+      const url = image ? await prepareFloorPlan(image) : null;
       if (signal.aborted) {
-        URL.revokeObjectURL(url);
+        if (url) URL.revokeObjectURL(url);
         return;
       }
       imageRequestRef.current += 1;
       setIsImportingImage(false);
-      setFloorPlan({ blob: image, url });
+      setFloorPlan(image && url ? { blob: image, url } : null);
       setItems(layout.items);
       setRealWidthMm(layout.realWidthMm);
       setUnit(layout.unit);
@@ -197,6 +208,7 @@ export default function App() {
       setIsCaptureModalOpen(false);
       cancelCalibration();
       setSavedProject({ ...revision, layout, image });
+      setProjectSaveFailed(false);
       setProjectStatus('공유 프로젝트를 열었습니다.');
     } catch (error) {
       if (!signal.aborted) setProjectError(projectMessage(error));
@@ -205,42 +217,81 @@ export default function App() {
     }
   }
 
-  async function handleProjectSave() {
-    if (projectBusy || (projectCode !== null && !savedProject)) return;
-    if (!floorPlan) {
-      setProjectError('공유할 도면을 먼저 추가해주세요.');
-      return;
-    }
+  const handleProjectSave = useCallback(async (mode: 'create' | 'update') => {
+    if (savingProject.current || projectBusy || !sharedProjectsEnabled) return;
+    if (mode === 'create' ? projectCode !== null || (!canCreateProject && !pendingCreation.current)
+      : projectCode === null || !savedProject || !projectDirty) return;
+
+    const snapshot: ProjectSnapshot = {
+      layout: { name: projectName.trim(), items, realWidthMm, unit },
+      image: projectImage,
+    };
+    savingProject.current = true;
     setProjectBusy('save');
     setProjectStatus('');
     setProjectError('');
+    setProjectSaveFailed(false);
     try {
-      const previous = projectCode && savedProject ? { code: projectCode, version: savedProject.version } : undefined;
-      const image = floorPlan.blob;
-      const result = await saveProject(projectLayout, image === savedProject?.image ? null : image, previous);
-      setProjectLink(result.code);
-      setProjectCode(result.code);
-      setSavedProject({ version: result.version, updatedAt: result.updatedAt, layout: projectLayout, image });
-      setProjectStatus(previous ? '변경사항을 저장했습니다.' : '저장했습니다. 공유 링크를 가족에게 보내세요.');
+      if (projectCode !== null && savedProject) {
+        const result = await saveProject(snapshot.layout, snapshot.image === savedProject.image ? null : snapshot.image,
+          { code: projectCode, version: savedProject.version }, { removeImage: snapshot.image === null && savedProject.image !== null });
+        setSavedProject({ ...snapshot, version: result.version, updatedAt: result.updatedAt });
+        setProjectStatus('변경사항을 저장했습니다.');
+      } else {
+        if (!pendingCreation.current && !isProjectLayout(snapshot.layout)) {
+          throw new ProjectError('프로젝트 이름, 도면 너비와 가구의 치수를 확인해주세요.', 400);
+        }
+        if (!pendingCreation.current && snapshot.image && !PROJECT_IMAGE_TYPES.includes(snapshot.image.type)) {
+          throw new ProjectError('공유 도면은 PNG, JPG, WebP, GIF 이미지를 사용해주세요.', 400);
+        }
+        const creation = pendingCreation.current ?? {
+          ...snapshot,
+          code: createProjectCode(),
+        };
+        pendingCreation.current = creation;
+        const result = await saveProject(creation.layout, creation.image, undefined, { createCode: creation.code });
+        setProjectLink(result.code);
+        setProjectCode(result.code);
+        setSavedProject({ layout: creation.layout, image: creation.image, version: result.version, updatedAt: result.updatedAt });
+        pendingCreation.current = null;
+        setProjectStatus('프로젝트를 만들었습니다.');
+      }
     } catch (error) {
+      if (error instanceof ProjectError && [400, 413].includes(error.status)) pendingCreation.current = null;
+      setProjectSaveFailed(true);
       setProjectError(projectMessage(error));
     } finally {
+      savingProject.current = false;
       setProjectBusy(null);
     }
-  }
+  }, [projectBusy, projectCode, projectDirty, savedProject, canCreateProject, projectName, items, realWidthMm, unit, projectImage]);
 
-  const projectDirty = savedProject !== null && (floorPlan?.blob !== savedProject.image
-    || projectLayout.name !== savedProject.layout.name || items !== savedProject.layout.items
-    || realWidthMm !== savedProject.layout.realWidthMm || unit !== savedProject.layout.unit);
+  const projectEditing = Boolean(draggingItem || isCalibrating || isImportingImage);
+  useEffect(() => {
+    if (!projectDirty || projectBusy || projectSaveFailed || projectEditing) return;
+    const timer = window.setTimeout(() => void handleProjectSave('update'), PROJECT_AUTOSAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [projectDirty, projectBusy, projectSaveFailed, projectEditing, handleProjectSave]);
+
+  useEffect(() => {
+    if (!projectDirty && projectBusy !== 'save') return;
+    function warnUnsaved(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warnUnsaved);
+    return () => window.removeEventListener('beforeunload', warnUnsaved);
+  }, [projectDirty, projectBusy]);
 
   function leaveProject() {
+    if (savingProject.current) return;
     if (projectDirty && !window.confirm('저장하지 않은 변경사항이 있습니다. 프로젝트를 나갈까요?')) return;
     history.replaceState(history.state, '', location.pathname + location.search);
     location.reload();
   }
 
   async function handleProjectDelete() {
-    if (!projectCode || !savedProject || projectBusy
+    if (!projectCode || !savedProject || projectBusy || savingProject.current
       || !window.confirm('프로젝트를 삭제하면 가족 모두 더 이상 이 링크로 열 수 없습니다. 삭제할까요?')) return;
     setProjectBusy('delete');
     setProjectStatus('');
@@ -654,14 +705,25 @@ export default function App() {
 
       {(sharedProjectsEnabled || projectCode !== null) && (
         <section aria-label="공유 프로젝트" className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-white px-6 py-2 text-xs">
-          {((projectCode === null && floorPlan) || savedProject) && (
+          {(projectCode === null || savedProject) && (
             <>
               <input aria-label="프로젝트 이름" value={projectName} maxLength={100} disabled={editorBlocked}
                 onChange={event => setProjectName(event.target.value)} className="w-48 rounded border px-2 py-1.5" />
-              <button disabled={editorBlocked || isImportingImage || isCalibrating || !floorPlan}
-                onClick={handleProjectSave} className="rounded bg-blue-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">
-                {projectCode === null ? '공유 프로젝트 만들기' : '프로젝트 저장'}
-              </button>
+              {projectCode === null && (
+                <button disabled={projectBusy !== null || projectEditing || (!canCreateProject && !pendingCreation.current)}
+                  onClick={() => void handleProjectSave('create')} className="rounded bg-blue-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">
+                  {projectSaveFailed ? '프로젝트 만들기 다시 시도' : '프로젝트 만들기'}
+                </button>
+              )}
+              {projectCode === null && !canCreateProject && !pendingCreation.current && (
+                <span className="text-neutral-600">도면이나 가구를 추가하면 프로젝트를 만들 수 있습니다.</span>
+              )}
+              {projectCode !== null && projectSaveFailed && projectDirty && (
+                <button disabled={projectBusy !== null || projectEditing} onClick={() => void handleProjectSave('update')}
+                  className="rounded bg-blue-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">
+                  다시 저장
+                </button>
+              )}
             </>
           )}
           {projectCode !== null && (
@@ -671,6 +733,7 @@ export default function App() {
                 <button disabled={projectBusy !== null} onClick={handleProjectDelete} className="text-red-700 disabled:opacity-50">프로젝트 삭제</button>
               </>}
               <button disabled={projectBusy !== null || isImportingImage} onClick={() => {
+                if (savingProject.current) return;
                 if (!projectDirty || window.confirm('저장하지 않은 변경사항을 버리고 최신 버전을 불러올까요?')) {
                   void restoreProject(projectCode, new AbortController().signal);
                 }
@@ -678,10 +741,12 @@ export default function App() {
               <button disabled={projectBusy !== null} onClick={leaveProject} className="text-neutral-700 disabled:opacity-50">나가기</button>
             </>
           )}
-          {projectBusy && <span role="status">프로젝트 처리 중…</span>}
-          {projectError && <span role="alert" className="text-red-700">{projectError}</span>}
+          {projectBusy && <span role="status">{projectBusy === 'save' ? '저장 중…' : '프로젝트 처리 중…'}</span>}
+          {projectError && <span role="alert" className="text-red-700">
+            {projectCode !== null && projectSaveFailed ? `자동 저장에 실패했습니다. ${projectError}` : projectError}
+          </span>}
           {!projectError && !projectBusy && <span role="status" className="text-neutral-600">
-            {projectDirty ? '저장하지 않은 변경사항' : projectStatus}
+            {projectDirty ? '자동 저장 대기 중' : projectStatus}
           </span>}
         </section>
       )}
@@ -780,24 +845,25 @@ export default function App() {
 
         {/* 오른쪽 메인: 도면 및 시뮬레이션 영역 */}
         <div className="flex-1 overflow-hidden relative flex items-center justify-center p-8 bg-neutral-200/50">
-          {!bgImage ? (
+          {!showCanvas ? (
             <div className="text-center text-neutral-400 flex flex-col items-center">
               <Move className="w-16 h-16 mb-4 text-neutral-300" />
-              <p className="text-lg font-medium">좌측 패널에서 도면 이미지를 업로드해주세요.</p>
+              <p className="text-lg font-medium">왼쪽에서 도면이나 가구를 추가하세요.</p>
               <p className="text-sm mt-2">이미지를 복사해 Ctrl+V로 붙여넣거나 PNG, JPG 파일을 선택하세요.</p>
             </div>
           ) : (
             <div 
               ref={containerRef} 
               onClick={handleCanvasClick}
-              className={`relative shadow-2xl border border-neutral-300 max-w-full max-h-full transition-colors ${isCalibrating ? 'cursor-crosshair bg-neutral-900 ring-4 ring-blue-500' : 'bg-white'}`}
-              style={{ display: 'inline-block' }}
+              className={`relative inline-block max-h-full border border-neutral-300 shadow-2xl transition-colors ${bgImage ? 'max-w-full' : 'aspect-[4/3] w-full max-w-4xl'} ${isCalibrating ? 'cursor-crosshair bg-neutral-900 ring-4 ring-blue-500' : 'bg-white'}`}
             >
-              <img 
-                src={bgImage} 
-                alt="Floor Plan" 
-                className={`max-w-full max-h-[85vh] object-contain block select-none pointer-events-none transition-opacity ${isCalibrating ? 'opacity-80' : 'opacity-100'}`} 
-              />
+              {bgImage && (
+                <img
+                  src={bgImage}
+                  alt="도면"
+                  className={`max-w-full max-h-[85vh] object-contain block select-none pointer-events-none transition-opacity ${isCalibrating ? 'opacity-80' : 'opacity-100'}`}
+                />
+              )}
 
               {/* 캘리브레이션 렌더링 (SVG 레이어 추가) */}
               {isCalibrating && calibPoints.length > 0 && (

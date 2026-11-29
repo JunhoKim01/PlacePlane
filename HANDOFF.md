@@ -12,6 +12,8 @@
 
 ## 최신 공유 상태
 
+2026-11-29 공유 프로젝트는 사용자가 **프로젝트 만들기**를 눌렀을 때만 생성하도록 구현했다. 도면이나 가구가 하나 이상 있어야 하며, 빈 생성은 화면과 서버에서 모두 거절한다. 만든 프로젝트는 마지막 편집 후 1초 뒤 자동 저장하고 실패 시 **다시 저장**을 제공한다. 생성 전 편집에는 기존 로컬 저장을 사용한다. [공유 프로젝트 설계와 API](docs/shared-project-plan.md#편집기-저장을-프로젝트-db로-전환하는-설계) Windows·Node 22에서 기존 테스트 11개, Deno 서버 대역 테스트 11개, 앱과 Edge Function 타입 검사, `.env` 로드 없는 정적 빌드를 통과했다. 운영 적용에는 Supabase 마이그레이션과 Edge Function 배포가 남아 있으며, 실제 브라우저 조작 검증은 사용자 요청 범위에 포함되지 않았다.
+
 2026-11-29 `codex/project-storage-plan`에서 프리셋 슬롯 3개의 UI와 브라우저 저장 경로를 제거했다. 기존 프리셋 키는 읽거나 쓰지 않으며 과거 값의 자동 삭제도 하지 않는다. 배치·실제 너비·단위를 Supabase 프로젝트로 옮기는 전환은 [설계](docs/shared-project-plan.md#편집기-저장을-프로젝트-db로-전환하는-설계)에 기록했다. 남은 작업은 도면 없는 프로젝트를 위한 호환 마이그레이션과 API, 기존 배치 가져오기 UI, 배포 연결 검증이다. 일반 편집기의 로컬 자동 저장은 전환 구현 전까지 사용한다. Windows·Node 22에서 테스트 11개, 타입 검사, `.env` 로드 없이 정적 빌드를 통과했다. 브라우저 조작 요청이 없어 UI는 소스와 빌드를 통해 검토했다.
 
 2026-11-28 협업 규칙과 기존 기능을 [PR #2](https://github.com/JunhoKim01/PlacePlane/pull/2)로 통합했다. Windows/Linux CI와 [Pages 배포](https://github.com/JunhoKim01/PlacePlane/actions/runs/46150722015)가 통과했다. 저장소와 github-pages 환경에 VITE_SUPABASE_URL 및 VITE_SUPABASE_PUBLISHABLE_KEY 변수가 없어 배포본의 공유 프로젝트와 등록 도면 카탈로그 연결이 남아 있다.
