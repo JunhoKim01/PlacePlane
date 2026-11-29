@@ -51,7 +51,7 @@ set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)
 where id = '<운영자 사용자 UUID>'::uuid;
 ```
 
-등록 권한은 Supabase가 발급한 토큰의 `app_metadata`를 기준으로 DB와 Storage에서 검사한다. 관리 화면은 토큰을 열린 탭의 메모리에 유지한다. 권한을 회수하려면 운영자 계정의 메타데이터에서 `catalog_operator`를 제거한다. 이미 발급된 토큰에는 만료까지 이전 권한이 남을 수 있다. [Supabase RLS의 JWT 권한 안내](https://supabase.com/docs/guides/database/postgres/row-level-security)
+등록 권한은 Supabase가 발급한 토큰의 `app_metadata`를 기준으로 DB와 Storage에서 검사한다. 관리 화면은 액세스 토큰을 탭의 세션 저장소에 보관해 같은 탭에서 새로고침해도 만료 전까지 로그인을 유지한다. 로그아웃하거나 토큰이 만료되면 다시 로그인해야 한다. 권한을 회수하려면 운영자 계정의 메타데이터에서 `catalog_operator`를 제거한다. 이미 발급된 토큰에는 만료까지 이전 권한이 남을 수 있다. [Supabase RLS의 JWT 권한 안내](https://supabase.com/docs/guides/database/postgres/row-level-security)
 
 ### Dashboard에서 직접 등록
 

@@ -5,7 +5,10 @@ import { ArrowLeft, Building2, ChevronDown, ExternalLink, LogIn, LogOut, Refresh
 import CatalogRegistration from './CatalogRegistration';
 import { catalogEnabled, getCatalogImageUrl, listFloorPlanCatalog } from './floorPlanCatalog';
 import type { CatalogFloorPlan } from './floorPlanCatalog';
-import { deleteCatalogComplex, RegistrationError, signInCatalogOperator, updateCatalogComplex } from './floorPlanRegistration';
+import {
+  deleteCatalogComplex, readCatalogOperatorSession, RegistrationError, signInCatalogOperator, updateCatalogComplex,
+  writeCatalogOperatorSession,
+} from './floorPlanRegistration';
 import type { OperatorSession } from './floorPlanRegistration';
 import './index.css';
 
@@ -47,9 +50,9 @@ function CatalogAdmin() {
   const [result, setResult] = useState<CatalogResult | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [filter, setFilter] = useState('');
-  const [session, setSession] = useState<OperatorSession | null>(null);
+  const [session, setSession] = useState(readCatalogOperatorSession);
   const [loginOpen, setLoginOpen] = useState(false);
-  const [showRegistration, setShowRegistration] = useState(false);
+  const [showRegistration, setShowRegistration] = useState(session !== null);
   const [registrationSaving, setRegistrationSaving] = useState(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -75,6 +78,7 @@ function CatalogAdmin() {
   }
 
   function changeSession(next: OperatorSession | null) {
+    writeCatalogOperatorSession(next);
     setSession(next);
     if (!next) setEditingKey(null);
   }

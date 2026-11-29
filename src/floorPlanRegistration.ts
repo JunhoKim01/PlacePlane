@@ -1,6 +1,13 @@
 import { normalizeCatalogAddress } from './floorPlanCatalog';
 import type { CatalogFloorPlan } from './floorPlanCatalog';
 import type { CatalogLookupRequest } from '../supabase/functions/_shared/catalogLookup';
+import {
+  operatorSessionExpiry,
+  readCatalogOperatorSession as readStoredSession,
+  writeCatalogOperatorSession as writeStoredSession,
+} from './catalogOperatorSession';
+import type { OperatorSession } from './catalogOperatorSession';
+export type { OperatorSession } from './catalogOperatorSession';
 
 const baseUrl = import.meta.env.VITE_SUPABASE_URL?.replace(/\/$/, '');
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -15,7 +22,6 @@ const extensions: Readonly<Record<string, string>> = {
 
 export const catalogImageTypes = Object.keys(extensions);
 
-export type OperatorSession = { userId: string; accessToken: string };
 /** 새 도면은 실측 너비(mm)가 필수다. 기존 행의 NULL은 CatalogFloorPlan에서만 허용된다. */
 export type CatalogPlanFields = Omit<CatalogFloorPlan, 'id' | 'image_path' | 'real_width_mm'> & { real_width_mm: number };
 export type CatalogComplexIdentity = Pick<CatalogFloorPlan, 'complex_name' | 'address'>;
@@ -55,10 +61,32 @@ export async function signInCatalogOperator(email: string, password: string): Pr
   if (data?.user?.app_metadata?.catalog_operator !== true) {
     throw new RegistrationError('도면 등록 권한이 없는 계정입니다.');
   }
-  if (typeof data.access_token !== 'string' || typeof data.user.id !== 'string' || !uuid.test(data.user.id)) {
+  const expiresAt = operatorSessionExpiry(data ?? {}, Date.now());
+  if (typeof data.access_token !== 'string' || data.access_token.length === 0
+    || typeof data.user.id !== 'string' || !uuid.test(data.user.id) || expiresAt === null) {
     throw new RegistrationError('운영자 로그인 정보를 읽지 못했습니다.');
   }
-  return { userId: data.user.id, accessToken: data.access_token };
+  return { userId: data.user.id, accessToken: data.access_token, expiresAt };
+}
+
+function sessionStorageOrNull(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** 같은 탭에서 새로고침 후 저장된 운영자 세션을 읽는다. 만료·손상·저장소 오류는 null이다. */
+export function readCatalogOperatorSession(): OperatorSession | null {
+  if (!baseUrl) return null;
+  return readStoredSession(sessionStorageOrNull(), baseUrl, Date.now());
+}
+
+/** 로그인 세션을 sessionStorage에 저장하거나(null이면 삭제) 저장한다. 권한은 백엔드가 매번 검증한다. */
+export function writeCatalogOperatorSession(session: OperatorSession | null): void {
+  if (!baseUrl) return;
+  writeStoredSession(sessionStorageOrNull(), baseUrl, session);
 }
 
 export async function lookupCatalog<T>(session: OperatorSession, lookup: CatalogLookupRequest): Promise<T> {
