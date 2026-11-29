@@ -11,7 +11,7 @@
 
 - 국내 아파트 도면 위에 실제 크기의 가구를 배치하는 2D React 앱이다. 도면 자동 검색은 목표이지 현재 완성된 기능이 아니다.
 - Node.js 22.12 이상, npm + package-lock.json. CI는 Node 22를 사용한다.
-- `src/main.tsx`는 React StrictMode 진입점, `src/App.tsx`가 상태·배치·보정·프리셋·공유·PNG 생성을 담당한다.
+- `src/main.tsx`는 React StrictMode 진입점, `src/App.tsx`가 상태·배치·보정·공유·PNG 생성을 담당한다.
 - `src/floorPlanImage.ts`는 Blob 검증/디코딩과 object URL 생성, `src/FloorPlanUrlDialog.tsx`는 URL 가져오기 UI를 담당한다.
 - `server/floor-plan.mjs`는 Vite 개발 서버용 middleware이다. 독립된 운영 서버가 아니다. `server/floor-plan.d.mts`는 Vite에서 import할 때의 선언이다.
 - `vite.config.ts`의 `configureServer`에서만 middleware를 등록한다. `npm run preview`와 GitHub Pages에는 해당 API가 없다. URL 버튼의 `import.meta.env.DEV` 제한을 임의로 없애지 않는다.
@@ -23,8 +23,7 @@
 아래는 현재 데이터와 호출자의 호환성을 위한 규칙이다. 변경 요청이 있으면 마이그레이션·회귀 검증을 함께 설계한다.
 
 - 가구: `{ id, name, w, h, x, y, rotation, color }`. `w`, `h`, `realWidthMm`는 mm, `x/y`는 도면 너비/높이에 대한 중심점 백분율, `rotation`은 도 단위. UI 단위 `cm | mm`는 표시/입력 변환용이다.
-- localStorage 키: `furniture-sim-items`, `furniture-sim-width`, `furniture-sim-unit`, `furniture-sim-presets`.
-- 프리셋 슬롯 1/2/3: `null` 또는 `{ name, items, realWidthMm, unit }`. 캔버스 초기화는 프리셋을 유지한다.
+- 현재 일반 편집기의 localStorage 키: `furniture-sim-items`, `furniture-sim-width`, `furniture-sim-unit`.
 - 공유 코드: `FURN-` + `btoa(encodeURIComponent(JSON.stringify(rows)))`. 행 순서는 `[name,w,h,x,y,rotation,color]`, x/y는 소수점 첫째 자리까지. 이미지·보정 너비·단위·ID는 포함되지 않는다. 읽을 때 ID를 재생성한다.
 - 이미지 중계: GET `/PlacePlane/api/floor-plan/image?url=...` (또는 `/api/floor-plan/image`). 성공은 이미지 bytes, 실패는 JSON `{ error: string }`. 현재 400/405/429/502를 사용하며 upstream 429도 502 메시지로 전달된다.
 - URL 중계는 HTTPS, 정확한 `landthumb-phinf.pstatic.net` 호스트, 자격 증명 없음, 비표준 포트 없음, 리다이렉트 거부를 유지한다. 20MiB 스트림 제한·15초 timeout·동시 요청 3개를 완화하지 않는다. 브라우저 디코딩은 4천만 픽셀 제한도 적용한다.

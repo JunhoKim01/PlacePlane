@@ -12,6 +12,8 @@
 
 ## 최신 공유 상태
 
+2026-11-29 `codex/project-storage-plan`에서 프리셋 슬롯 3개의 UI와 브라우저 저장 경로를 제거했다. 기존 프리셋 키는 읽거나 쓰지 않으며 과거 값의 자동 삭제도 하지 않는다. 배치·실제 너비·단위를 Supabase 프로젝트로 옮기는 전환은 [설계](docs/shared-project-plan.md#편집기-저장을-프로젝트-db로-전환하는-설계)에 기록했다. 남은 작업은 도면 없는 프로젝트를 위한 호환 마이그레이션과 API, 기존 배치 가져오기 UI, 배포 연결 검증이다. 일반 편집기의 로컬 자동 저장은 전환 구현 전까지 사용한다. Windows·Node 22에서 테스트 11개, 타입 검사, `.env` 로드 없이 정적 빌드를 통과했다. 브라우저 조작 요청이 없어 UI는 소스와 빌드를 통해 검토했다.
+
 2026-11-28 협업 규칙과 기존 기능을 [PR #2](https://github.com/JunhoKim01/PlacePlane/pull/2)로 통합했다. Windows/Linux CI와 [Pages 배포](https://github.com/JunhoKim01/PlacePlane/actions/runs/46150722015)가 통과했다. 저장소와 github-pages 환경에 VITE_SUPABASE_URL 및 VITE_SUPABASE_PUBLISHABLE_KEY 변수가 없어 배포본의 공유 프로젝트와 등록 도면 카탈로그 연결이 남아 있다.
 
 2026-11-28 첫 Claude Code 위임으로 기존 FURN- 인코딩·디코딩을 src/shareCode.ts로 분리했다. Codex가 같은 세션을 재개해 고정 호환성 fixture 수정을 요청했고, 검토한 파일만 인수했다. Windows·Node 22의 깨끗한 Git 스냅샷에서 서버 및 공유 코드 테스트 11개, 타입 검사와 정적 빌드를 통과했다. UI에서 직접 복사·붙여넣기는 이번 자동 검증 범위에 포함하지 않았다.

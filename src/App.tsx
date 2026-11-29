@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Plus, RotateCw, Trash2, Upload, Move, Info, Copy, Download, Share2, X, Crosshair, Camera, Save } from 'lucide-react';
+import { Plus, RotateCw, Trash2, Upload, Move, Info, Copy, Download, Share2, X, Crosshair, Camera } from 'lucide-react';
 import { prepareFloorPlan } from './floorPlanImage';
 import { calibratedWidthMm } from './floorPlanCalibration';
 import type { CalibrationPoint } from './floorPlanCalibration';
@@ -9,7 +9,6 @@ import { copyProjectLink, deleteProject, loadProject, projectCodeFromLink, saveP
 import type { FurnitureItem, ProjectLayout, ProjectRevision, Unit } from '../supabase/functions/_shared/projectData';
 import { decodeShareCode, encodeShareCode } from './shareCode';
 
-type Preset = { name: string; items: FurnitureItem[]; realWidthMm: number; unit: Unit };
 type SavedProject = ProjectRevision & { layout: ProjectLayout; image: Blob };
 const DEFAULT_PLAN_WIDTH_MM = 12000;
 
@@ -32,9 +31,6 @@ export default function App() {
   const [isCaptureModalOpen, setIsCaptureModalOpen] = useState(false);
   const [captureDataUrl, setCaptureDataUrl] = useState<string | null>(null);
   const [captureFilename, setCaptureFilename] = useState('');
-
-  // 프리셋 시스템 전용 상태 (최대 3개 슬롯)
-  const [presets, setPresets] = useState<Record<number, Preset | null>>({ 1: null, 2: null, 3: null });
 
   // 캘리브레이션(비율 보정) 전용 상태
   const [isCalibrating, setIsCalibrating] = useState(false);
@@ -70,20 +66,18 @@ export default function App() {
     };
   }, []);
 
-  // 로컬 스토리지 데이터 로드 (마운트 시 현재 세션 및 프리셋 모두 로드)
+  // 일반 편집기의 마지막 배치와 설정을 불러온다.
   useEffect(() => {
     try {
     const savedItems = localStorage.getItem('furniture-sim-items');
     const savedWidth = localStorage.getItem('furniture-sim-width');
     const savedUnit = localStorage.getItem('furniture-sim-unit');
-    const savedPresets = localStorage.getItem('furniture-sim-presets');
 
     if (projectCodeFromLink() === null) {
       if (savedItems) setItems(JSON.parse(savedItems));
       if (savedWidth) setRealWidthMm(Number(savedWidth));
       if (savedUnit === 'cm' || savedUnit === 'mm') setUnit(savedUnit);
     }
-    if (savedPresets) setPresets(JSON.parse(savedPresets));
     } catch {
       // Ignore unavailable or malformed browser storage and retain defaults.
     } finally {
@@ -100,14 +94,6 @@ export default function App() {
     localStorage.setItem('furniture-sim-unit', unit);
     } catch { /* Storage may be unavailable or full. */ }
   }, [items, realWidthMm, unit, storageLoaded, projectCode]);
-
-  // 프리셋 상태 변경 시 동기화 저장
-  useEffect(() => {
-    if (!storageLoaded) return;
-    try {
-    localStorage.setItem('furniture-sim-presets', JSON.stringify(presets));
-    } catch { /* Storage may be unavailable or full. */ }
-  }, [presets, storageLoaded]);
 
   // 반응형 컨테이너 크기 추적 (창 크기 조절 시 스케일 동적 업데이트용)
   useEffect(() => {
@@ -367,53 +353,12 @@ export default function App() {
     setShareCode('');
     setUnit('cm');
     cancelCalibration();
-    // 프리셋 데이터는 유지하고, 현재 세션 데이터만 삭제 (설계 의도)
     if (projectCode === null) {
       localStorage.removeItem('furniture-sim-items');
       localStorage.removeItem('furniture-sim-width');
       localStorage.removeItem('furniture-sim-unit');
     }
-    showSystemMessage('success', '현재 캔버스가 초기화되었습니다. (저장된 프리셋은 유지됩니다)');
-  };
-
-  // --- 프리셋 매니지먼트 핵심 로직 ---
-  const handleSavePreset = (slot: number) => {
-    if (items.length === 0) {
-      showSystemMessage('error', '배치된 가구가 없어 저장할 수 없습니다.');
-      return;
-    }
-    setPresets(prev => ({
-      ...prev,
-      [slot]: {
-        name: prev[slot]?.name || `프리셋 ${slot}`,
-        items: items,
-        realWidthMm: realWidthMm,
-        unit: unit
-      }
-    }));
-    showSystemMessage('success', `현재 배치를 슬롯 ${slot}에 저장했습니다.`);
-  };
-
-  const handleLoadPreset = (slot: number) => {
-    const p = presets[slot];
-    if (!p) return;
-    setItems(p.items || []);
-    setRealWidthMm(p.realWidthMm || 12000);
-    setUnit(p.unit || 'cm');
-    showSystemMessage('success', `[${p.name}] 프리셋을 불러왔습니다.`);
-  };
-
-  const handleRenamePreset = (slot: number, newName: string) => {
-    setPresets(prev => ({
-      ...prev,
-      [slot]: prev[slot] ? { ...prev[slot], name: newName } : null
-    }));
-  };
-
-  const handleClearPreset = (slot: number) => {
-    if(window.confirm('해당 프리셋을 삭제하시겠습니까?')) {
-      setPresets(prev => ({ ...prev, [slot]: null }));
-    }
+    showSystemMessage('success', '현재 캔버스가 초기화되었습니다.');
   };
 
   // --- 캘리브레이션 핵심 로직 ---
@@ -700,56 +645,11 @@ export default function App() {
         </div>
       )}
 
-      {/* 상단 통합 헤더 (Top Bar) : 레이아웃 확장 및 프리셋 관리 영역 */}
-      <header inert={editorBlocked} className="h-16 bg-white border-b border-neutral-200 flex items-center justify-between px-6 z-20 flex-shrink-0 shadow-sm">
+      <header inert={editorBlocked} className="h-16 bg-white border-b border-neutral-200 flex items-center px-6 z-20 flex-shrink-0 shadow-sm">
         <h1 className="text-xl font-black text-neutral-800 tracking-tight flex items-center">
           <Move className="w-5 h-5 mr-2 text-blue-600" />
           가구 배치 시뮬레이터
         </h1>
-
-        {/* 프리셋 컨트롤 패널 */}
-        <div className="flex items-center space-x-3 bg-neutral-50 p-1.5 rounded-lg border border-neutral-200">
-          <span className="text-xs font-bold text-neutral-500 uppercase tracking-widest pl-2 pr-1">Presets</span>
-          <div className="flex space-x-2">
-            {[1, 2, 3].map(slot => (
-              <div key={slot} className="flex items-center bg-white border border-neutral-200 rounded shadow-sm h-8">
-                {presets[slot] ? (
-                  <>
-                    {/* 프리셋 이름 인라인 에디터 */}
-                    <input
-                      type="text"
-                      value={presets[slot].name}
-                      onChange={(e) => handleRenamePreset(slot, e.target.value)}
-                      disabled={isCalibrating}
-                      className="w-24 px-2 py-1 text-xs font-semibold text-neutral-700 bg-transparent border-none focus:ring-0 outline-none transition-colors truncate"
-                      title="클릭하여 이름 변경"
-                    />
-                    <div className="flex space-x-0 border-l border-neutral-100">
-                      <button onClick={() => handleLoadPreset(slot)} disabled={isCalibrating} title="이 프리셋 불러오기" className="p-1.5 text-blue-600 hover:bg-blue-50 transition-colors disabled:opacity-30">
-                        <Download className="w-3.5 h-3.5" />
-                      </button>
-                      <button onClick={() => handleSavePreset(slot)} disabled={isCalibrating} title="현재 캔버스 상태로 덮어쓰기" className="p-1.5 text-neutral-600 hover:bg-neutral-100 transition-colors disabled:opacity-30">
-                        <Save className="w-3.5 h-3.5" />
-                      </button>
-                      <button onClick={() => handleClearPreset(slot)} disabled={isCalibrating} title="프리셋 비우기" className="p-1.5 text-red-500 hover:bg-red-50 transition-colors disabled:opacity-30 rounded-r">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <span className="w-24 px-2 py-1 text-xs text-neutral-400 italic flex items-center justify-center pointer-events-none">Empty ({slot})</span>
-                    <div className="flex border-l border-neutral-100 h-full">
-                      <button onClick={() => handleSavePreset(slot)} disabled={isCalibrating} className="px-3 text-xs font-medium text-blue-600 hover:bg-blue-50 transition-colors disabled:opacity-30 flex items-center rounded-r">
-                        <Save className="w-3 h-3 mr-1" /> 저장
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
       </header>
 
       {(sharedProjectsEnabled || projectCode !== null) && (
