@@ -131,6 +131,36 @@ export async function updateCatalogComplex(
 
 export type CatalogDeleteResult = { deletedCount: number; cleanupPending?: boolean };
 
+async function callCatalogDelete(
+  session: OperatorSession,
+  body: Record<string, unknown>,
+  noun: '단지' | '도면',
+): Promise<{ response: Response; data: any }> {
+  const response = await request('/functions/v1/catalog-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  }, session);
+  const data = await response.json().catch(() => null);
+  if (response.status === 401) throw new RegistrationError('로그인이 만료되었습니다. 다시 로그인해주세요.', true);
+  if (response.status === 403) throw new RegistrationError(`${noun} 삭제 권한을 확인해주세요.`);
+  if (response.status === 404) {
+    throw new RegistrationError(`${noun} 정보가 이미 변경되었거나 삭제되었습니다. 새로고침 후 다시 확인해주세요.`);
+  }
+  if (response.status === 400 && typeof data?.error === 'string') throw new RegistrationError(data.error);
+  return { response, data };
+}
+
+function parseDeleteResult(response: Response, data: any, noun: '단지' | '도면'): CatalogDeleteResult {
+  if (response.ok && Number.isInteger(data?.deletedCount) && data.deletedCount > 0
+    && (data.cleanupPending === undefined || typeof data.cleanupPending === 'boolean')) {
+    return data.cleanupPending ? { deletedCount: data.deletedCount, cleanupPending: true }
+      : { deletedCount: data.deletedCount };
+  }
+  throw new RegistrationError(`${noun} 삭제 결과를 확인하지 못했습니다. 새로고침 후 다시 확인해주세요.`);
+}
+
 /** 등록 단지의 모든 도면을 지운다. 파일 정리가 끝나지 않으면 cleanupPending이 true다. */
 export async function deleteCatalogComplex(
   session: OperatorSession,
@@ -138,25 +168,30 @@ export async function deleteCatalogComplex(
   current: CatalogComplexIdentity,
 ): Promise<CatalogDeleteResult> {
   if (!uuid.test(anchorId)) throw new RegistrationError('삭제할 단지 정보를 확인해주세요.');
-  const response = await request('/functions/v1/catalog-delete', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      anchorId, name: current.complex_name, address: current.address,
-    }),
-    signal: AbortSignal.timeout(30_000),
-  }, session);
-  const data = await response.json().catch(() => null);
-  if (response.ok && Number.isInteger(data?.deletedCount) && data.deletedCount > 0
-    && (data.cleanupPending === undefined || typeof data.cleanupPending === 'boolean')) {
-    return data.cleanupPending ? { deletedCount: data.deletedCount, cleanupPending: true }
-      : { deletedCount: data.deletedCount };
-  }
-  if (response.status === 401) throw new RegistrationError('로그인이 만료되었습니다. 다시 로그인해주세요.', true);
-  if (response.status === 403) throw new RegistrationError('단지 삭제 권한을 확인해주세요.');
-  if (response.status === 404) throw new RegistrationError('단지 정보가 이미 변경되었거나 삭제되었습니다. 새로고침 후 다시 확인해주세요.');
-  if (response.status === 400 && typeof data?.error === 'string') throw new RegistrationError(data.error);
-  throw new RegistrationError('단지 삭제 결과를 확인하지 못했습니다. 새로고침 후 다시 확인해주세요.');
+  const { response, data } = await callCatalogDelete(session, {
+    anchorId, name: current.complex_name, address: current.address,
+  }, '단지');
+  return parseDeleteResult(response, data, '단지');
+}
+
+/** 지정한 도면 한 장만 지운다. 이름/주소가 저장값과 다르면 삭제되지 않는다. */
+export async function deleteCatalogPlan(
+  session: OperatorSession,
+  planId: string,
+  current: CatalogComplexIdentity,
+): Promise<CatalogDeleteResult> {
+  if (!uuid.test(planId)) throw new RegistrationError('삭제할 도면 정보를 확인해주세요.');
+  const { response, data } = await callCatalogDelete(session, {
+    scope: 'plan', planId, name: current.complex_name, address: current.address,
+  }, '도면');
+  return parseDeleteResult(response, data, '도면');
+}
+
+/** 정리 대기 중인 삭제 파일을 서버가 한정된 묶음으로 다시 정리한다. 아직 남았으면 cleanupPending이 true다. */
+export async function retryCatalogFileCleanup(session: OperatorSession): Promise<{ cleanupPending: boolean }> {
+  const { response, data } = await callCatalogDelete(session, { scope: 'cleanup' }, '도면');
+  if (response.ok && typeof data?.cleanupPending === 'boolean') return { cleanupPending: data.cleanupPending };
+  throw new RegistrationError('파일 정리 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.');
 }
 
 export async function registerCatalogPlan(

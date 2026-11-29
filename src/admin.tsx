@@ -6,8 +6,8 @@ import CatalogRegistration from './CatalogRegistration';
 import { catalogEnabled, getCatalogImageUrl, listFloorPlanCatalog } from './floorPlanCatalog';
 import type { CatalogFloorPlan } from './floorPlanCatalog';
 import {
-  deleteCatalogComplex, readCatalogOperatorSession, RegistrationError, signInCatalogOperator, updateCatalogComplex,
-  writeCatalogOperatorSession,
+  deleteCatalogComplex, deleteCatalogPlan, readCatalogOperatorSession, RegistrationError, retryCatalogFileCleanup,
+  signInCatalogOperator, updateCatalogComplex, writeCatalogOperatorSession,
 } from './floorPlanRegistration';
 import type { OperatorSession } from './floorPlanRegistration';
 import './index.css';
@@ -57,9 +57,11 @@ function CatalogAdmin() {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editNotice, setEditNotice] = useState('');
-  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<{ scope: 'complex' | 'plan'; id: string } | null>(null);
+  const [cleaningFiles, setCleaningFiles] = useState(false);
+  const [cleanupPending, setCleanupPending] = useState(false);
   const [deleteError, setDeleteError] = useState('');
-  const changingComplex = savingEdit || deletingKey !== null;
+  const changingComplex = savingEdit || deleting !== null || cleaningFiles;
 
   useEffect(() => {
     if (!catalogEnabled) return;
@@ -112,26 +114,46 @@ function CatalogAdmin() {
     }
   }
 
-  async function removeComplex(complex: CatalogComplex) {
-    if (!session || changingComplex) return;
+  async function removeEntry(complex: CatalogComplex, plan?: CatalogFloorPlan) {
+    if (!session || changingComplex || registrationSaving) return;
     const identity = complex.address ? `${complex.name} (${complex.address})` : complex.name;
-    if (!window.confirm(`${identity}의 등록 도면 ${count.format(complex.plans.length)}개를 삭제할까요? 삭제하면 단지 검색에서 사라집니다.`)) return;
-    setDeletingKey(complex.key);
+    const description = plan ? `${identity} 전용 ${area.format(plan.exclusive_area_m2)}㎡ · ${plan.plan_type} 도면을`
+      : `${identity}의 등록 도면 ${count.format(complex.plans.length)}개를`;
+    if (!window.confirm(`${description} 삭제할까요? 삭제한 도면은 단지 검색에서 사라집니다.`)) return;
+    setDeleting(plan ? { scope: 'plan', id: plan.id } : { scope: 'complex', id: complex.key });
     setEditNotice('');
     setDeleteError('');
     try {
-      const result = await deleteCatalogComplex(session, complex.plans[0].id, {
-        complex_name: complex.name, address: complex.address,
-      });
-      setEditNotice(`${complex.name}의 등록 도면 ${count.format(result.deletedCount)}개를 삭제했습니다.`);
-      if (result.cleanupPending) setDeleteError('일부 도면 파일의 정리가 완료되지 않았습니다. 관리자가 Storage를 확인해야 합니다.');
+      const current = { complex_name: complex.name, address: complex.address };
+      const result = plan ? await deleteCatalogPlan(session, plan.id, current)
+        : await deleteCatalogComplex(session, complex.plans[0].id, current);
+      setEditNotice(plan ? `${plan.plan_type} · 전용 ${area.format(plan.exclusive_area_m2)}㎡ 도면을 삭제했습니다.`
+        : `${complex.name}의 등록 도면 ${count.format(result.deletedCount)}개를 삭제했습니다.`);
+      if (result.cleanupPending) setCleanupPending(true);
       setEditingKey(null);
       reload();
     } catch (error) {
       if (error instanceof RegistrationError && error.signInAgain) changeSession(null);
-      setDeleteError(error instanceof RegistrationError ? error.message : '단지 삭제 결과를 확인하지 못했습니다. 목록을 새로고침해주세요.');
+      setDeleteError(error instanceof RegistrationError ? error.message : '삭제 결과를 확인하지 못했습니다. 목록을 새로고침해주세요.');
     } finally {
-      setDeletingKey(null);
+      setDeleting(null);
+    }
+  }
+
+  async function cleanDeletedFiles() {
+    if (!session || changingComplex || registrationSaving) return;
+    setCleaningFiles(true);
+    setEditNotice('');
+    setDeleteError('');
+    try {
+      const result = await retryCatalogFileCleanup(session);
+      setCleanupPending(result.cleanupPending);
+      if (!result.cleanupPending) setEditNotice('삭제된 도면 파일 정리를 완료했습니다.');
+    } catch (error) {
+      if (error instanceof RegistrationError && error.signInAgain) changeSession(null);
+      setDeleteError(error instanceof RegistrationError ? error.message : '도면 파일 정리 결과를 확인하지 못했습니다. 다시 시도해주세요.');
+    } finally {
+      setCleaningFiles(false);
     }
   }
 
@@ -184,6 +206,9 @@ function CatalogAdmin() {
           onRegistered={() => { setFilter(''); reload(); }} />}
         <p role="status" className={editNotice ? 'mt-3 text-sm font-medium text-neutral-800' : 'sr-only'}>{editNotice}</p>
         {deleteError && <p role="alert" className="mt-3 text-sm text-red-800">{deleteError}</p>}
+        {cleanupPending && <p role="status" className="mt-3 text-sm text-amber-800">
+          아직 삭제를 확인하지 못한 도면 파일이 있습니다. 등록 단지 옆의 파일 정리 버튼으로 다시 시도할 수 있습니다.
+        </p>}
 
         <div role="status" className={loading ? 'mt-8 text-sm text-neutral-600' : 'sr-only'}>
           {loading ? '등록 도면을 불러오는 중입니다.' : plans ? `단지 ${count.format(matches.length)}곳이 표시됩니다.` : ''}
@@ -208,7 +233,13 @@ function CatalogAdmin() {
             </dl>
 
             <section aria-labelledby="complex-list" className="mt-8">
-              <h2 id="complex-list" className="text-lg font-semibold">등록 단지</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="complex-list" className="text-lg font-semibold">등록 단지</h2>
+                {session && <button type="button" className={control} disabled={changingComplex || registrationSaving}
+                  onClick={() => void cleanDeletedFiles()}>
+                  {cleaningFiles ? '파일 정리 중…' : '삭제된 도면 파일 정리'}
+                </button>}
+              </div>
               {complexes.length > 0 && (
                 <div className="mb-4 mt-3 max-w-md">
                   <label htmlFor="admin-filter" className="mb-1.5 block text-sm font-semibold">단지명 또는 주소</label>
@@ -222,7 +253,10 @@ function CatalogAdmin() {
                 </p>
               ) : (
                 <ul className="mt-3 space-y-3">
-                  {matches.map(complex => <ComplexDetails key={complex.key} complex={complex}>
+                  {matches.map(complex => <ComplexDetails key={complex.key} complex={complex}
+                    onDeletePlan={session ? plan => void removeEntry(complex, plan) : undefined}
+                    deletingPlanId={deleting?.scope === 'plan' ? deleting.id : undefined}
+                    deleteDisabled={changingComplex || registrationSaving}>
                     {session && (editingKey === complex.key ? (
                       <ComplexEditForm complex={complex} saving={savingEdit} onCancel={() => setEditingKey(null)}
                         onSave={(name, address) => saveComplex(complex, name, address)} />
@@ -232,9 +266,9 @@ function CatalogAdmin() {
                           setEditNotice('');
                           setEditingKey(complex.key);
                         }}>단지 수정</button>
-                        <button type="button" className={`${control} text-red-700`} disabled={changingComplex}
-                          onClick={() => void removeComplex(complex)}>
-                          <Trash2 size={16} aria-hidden="true" /> {deletingKey === complex.key ? '삭제 중…' : '단지 삭제'}
+                        <button type="button" className={`${control} text-red-700`} disabled={changingComplex || registrationSaving}
+                          onClick={() => void removeEntry(complex)}>
+                          <Trash2 size={16} aria-hidden="true" /> {deleting?.scope === 'complex' && deleting.id === complex.key ? '삭제 중…' : '단지 전체 삭제'}
                         </button>
                       </div>
                     ))}
@@ -374,7 +408,13 @@ function ComplexEditForm({ complex, saving, onCancel, onSave }: {
   );
 }
 
-function ComplexDetails({ complex, children }: { complex: CatalogComplex; children: ReactNode }) {
+function ComplexDetails({ complex, children, onDeletePlan, deletingPlanId, deleteDisabled }: {
+  complex: CatalogComplex;
+  children: ReactNode;
+  onDeletePlan?: (plan: CatalogFloorPlan) => void;
+  deletingPlanId?: string;
+  deleteDisabled: boolean;
+}) {
   return (
     <li>
       <details className="group rounded-xl border border-neutral-200 bg-white">
@@ -398,11 +438,17 @@ function ComplexDetails({ complex, children }: { complex: CatalogComplex; childr
               <span className="tabular-nums text-neutral-700">
                 {plan.real_width_mm === null ? '너비 미등록' : `너비 ${count.format(plan.real_width_mm)} mm`}
               </span>
-              <a href={getCatalogImageUrl(plan)} target="_blank" rel="noreferrer"
-                className={`${control} justify-self-start`}>
-                이미지 열기<span className="sr-only"> ({plan.plan_type}, 새 탭)</span>
-                <ExternalLink size={14} aria-hidden="true" />
-              </a>
+              <div className="flex flex-wrap items-center gap-2">
+                <a href={getCatalogImageUrl(plan)} target="_blank" rel="noreferrer" className={control}>
+                  이미지 열기<span className="sr-only"> ({plan.plan_type}, 새 탭)</span>
+                  <ExternalLink size={14} aria-hidden="true" />
+                </a>
+                {onDeletePlan && <button type="button" className={`${control} text-red-700`} disabled={deleteDisabled}
+                  aria-label={`${complex.name} ${plan.plan_type} 전용 ${area.format(plan.exclusive_area_m2)}㎡ 도면 삭제`}
+                  onClick={() => onDeletePlan(plan)}>
+                  <Trash2 size={14} aria-hidden="true" /> {deletingPlanId === plan.id ? '삭제 중…' : '도면 삭제'}
+                </button>}
+              </div>
             </li>
           ))}
         </ul>
