@@ -1,11 +1,11 @@
-import { StrictMode, useEffect, useMemo, useState } from 'react';
+import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, Building2, ChevronDown, ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Building2, ChevronDown, ExternalLink, LogIn, LogOut, RefreshCw, Trash2 } from 'lucide-react';
 import CatalogRegistration from './CatalogRegistration';
 import { catalogEnabled, getCatalogImageUrl, listFloorPlanCatalog } from './floorPlanCatalog';
 import type { CatalogFloorPlan } from './floorPlanCatalog';
-import { deleteCatalogComplex, RegistrationError, updateCatalogComplex } from './floorPlanRegistration';
+import { deleteCatalogComplex, RegistrationError, signInCatalogOperator, updateCatalogComplex } from './floorPlanRegistration';
 import type { OperatorSession } from './floorPlanRegistration';
 import './index.css';
 
@@ -48,6 +48,9 @@ function CatalogAdmin() {
   const [attempt, setAttempt] = useState(0);
   const [filter, setFilter] = useState('');
   const [session, setSession] = useState<OperatorSession | null>(null);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [showRegistration, setShowRegistration] = useState(false);
+  const [registrationSaving, setRegistrationSaving] = useState(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editNotice, setEditNotice] = useState('');
@@ -74,6 +77,12 @@ function CatalogAdmin() {
   function changeSession(next: OperatorSession | null) {
     setSession(next);
     if (!next) setEditingKey(null);
+  }
+
+  function onSignedIn(operator: OperatorSession) {
+    changeSession(operator);
+    setShowRegistration(true);
+    setLoginOpen(false);
   }
 
   async function saveComplex(complex: CatalogComplex, name: string, address: string | null) {
@@ -134,11 +143,24 @@ function CatalogAdmin() {
       <header className="border-b border-neutral-200 bg-white">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8">
           <span className="font-bold tracking-tight">PlacePlane</span>
-          <a href={import.meta.env.BASE_URL} className={control}>
-            <ArrowLeft size={16} aria-hidden="true" /> 편집기로 이동
-          </a>
+          <nav aria-label="관리 메뉴" className="flex flex-wrap items-center gap-2">
+            <a href={import.meta.env.BASE_URL} className={control}>
+              <ArrowLeft size={16} aria-hidden="true" /> 편집기로 이동
+            </a>
+            {catalogEnabled && (session ? (
+              <button type="button" className={control} disabled={registrationSaving || changingComplex}
+                onClick={() => { changeSession(null); setShowRegistration(false); }}>
+                <LogOut size={16} aria-hidden="true" /> 로그아웃
+              </button>
+            ) : (
+              <button type="button" className={control} aria-haspopup="dialog" onClick={() => setLoginOpen(true)}>
+                <LogIn size={16} aria-hidden="true" /> 운영자 로그인
+              </button>
+            ))}
+          </nav>
         </div>
       </header>
+      {loginOpen && <OperatorLoginDialog onSignedIn={onSignedIn} onClose={() => setLoginOpen(false)} />}
 
       <main className="mx-auto max-w-5xl px-4 pb-12 pt-8 sm:px-8 sm:pt-12">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -153,7 +175,8 @@ function CatalogAdmin() {
           )}
         </div>
 
-        {catalogEnabled && <CatalogRegistration session={session} setSession={changeSession} savingComplex={changingComplex}
+        {catalogEnabled && showRegistration && <CatalogRegistration session={session} onSessionExpired={() => changeSession(null)}
+          saving={registrationSaving} setSaving={setRegistrationSaving} savingComplex={changingComplex}
           onRegistered={() => { setFilter(''); reload(); }} />}
         <p role="status" className={editNotice ? 'mt-3 text-sm font-medium text-neutral-800' : 'sr-only'}>{editNotice}</p>
         {deleteError && <p role="alert" className="mt-3 text-sm text-red-800">{deleteError}</p>}
@@ -219,6 +242,66 @@ function CatalogAdmin() {
         )}
       </main>
     </div>
+  );
+}
+
+function OperatorLoginDialog({ onSignedIn, onClose }: {
+  onSignedIn: (session: OperatorSession) => void;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [error, setError] = useState('');
+  const inputStyle = 'mt-1 block min-h-11 w-full rounded-lg border border-neutral-300 px-3';
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  async function signIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (signingIn) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setSigningIn(true);
+    setError('');
+    try {
+      onSignedIn(await signInCatalogOperator(String(data.get('email')).trim(), String(data.get('password'))));
+    } catch (cause) {
+      setError(cause instanceof RegistrationError ? cause.message : '로그인 서버에 연결하지 못했습니다. 다시 시도해주세요.');
+    } finally {
+      const password = form.elements.namedItem('password');
+      if (password instanceof HTMLInputElement) password.value = '';
+      setSigningIn(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialogRef} aria-labelledby="operator-login-title" onCancel={event => {
+      event.preventDefault();
+      if (!signingIn) onClose();
+    }} className="w-[calc(100%_-_2rem)] max-w-sm rounded-xl border border-neutral-200 bg-white p-6 shadow-xl backdrop:bg-black/50">
+      <h2 id="operator-login-title" className="text-lg font-semibold">운영자 로그인</h2>
+      <form onSubmit={signIn} aria-busy={signingIn} className="mt-4">
+        <fieldset disabled={signingIn} className="space-y-4">
+          <label className="block text-sm font-medium">이메일
+            <input name="email" type="email" autoComplete="username" autoFocus required className={inputStyle} />
+          </label>
+          <label className="block text-sm font-medium">비밀번호
+            <input name="password" type="password" autoComplete="current-password" required className={inputStyle} />
+          </label>
+          {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" className={control} onClick={onClose}>취소</button>
+            <button type="submit" className="min-h-11 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50">
+              {signingIn ? '로그인 중…' : '로그인'}
+            </button>
+          </div>
+        </fieldset>
+      </form>
+    </dialog>
   );
 }
 
