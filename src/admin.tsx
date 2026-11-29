@@ -1,11 +1,11 @@
 import { StrictMode, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, Building2, ChevronDown, ExternalLink, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Building2, ChevronDown, ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
 import CatalogRegistration from './CatalogRegistration';
 import { catalogEnabled, getCatalogImageUrl, listFloorPlanCatalog } from './floorPlanCatalog';
 import type { CatalogFloorPlan } from './floorPlanCatalog';
-import { RegistrationError, updateCatalogComplex } from './floorPlanRegistration';
+import { deleteCatalogComplex, RegistrationError, updateCatalogComplex } from './floorPlanRegistration';
 import type { OperatorSession } from './floorPlanRegistration';
 import './index.css';
 
@@ -13,7 +13,7 @@ type CatalogResult = { plans: CatalogFloorPlan[] } | { error: true };
 type CatalogComplex = {
   key: string;
   name: string;
-  address: string;
+  address: string | null;
   plans: CatalogFloorPlan[];
 };
 
@@ -36,7 +36,7 @@ function groupComplexes(plans: CatalogFloorPlan[]): CatalogComplex[] {
   for (const group of groups.values()) {
     group.plans.sort((a, b) => a.exclusive_area_m2 - b.exclusive_area_m2 || compare(a.plan_type, b.plan_type));
   }
-  return [...groups.values()].sort((a, b) => compare(a.name, b.name) || compare(a.address, b.address));
+  return [...groups.values()].sort((a, b) => compare(a.name, b.name) || compare(a.address ?? '', b.address ?? ''));
 }
 
 function searchText(value: string): string {
@@ -51,6 +51,9 @@ function CatalogAdmin() {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editNotice, setEditNotice] = useState('');
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const changingComplex = savingEdit || deletingKey !== null;
 
   useEffect(() => {
     if (!catalogEnabled) return;
@@ -73,8 +76,8 @@ function CatalogAdmin() {
     if (!next) setEditingKey(null);
   }
 
-  async function saveComplex(complex: CatalogComplex, name: string, address: string) {
-    if (!session || savingEdit) return;
+  async function saveComplex(complex: CatalogComplex, name: string, address: string | null) {
+    if (!session || changingComplex) return;
     setSavingEdit(true);
     setEditNotice('');
     try {
@@ -96,10 +99,33 @@ function CatalogAdmin() {
     }
   }
 
+  async function removeComplex(complex: CatalogComplex) {
+    if (!session || changingComplex) return;
+    const identity = complex.address ? `${complex.name} (${complex.address})` : complex.name;
+    if (!window.confirm(`${identity}의 등록 도면 ${count.format(complex.plans.length)}개를 삭제할까요? 삭제하면 단지 검색에서 사라집니다.`)) return;
+    setDeletingKey(complex.key);
+    setEditNotice('');
+    setDeleteError('');
+    try {
+      const result = await deleteCatalogComplex(session, complex.plans[0].id, {
+        complex_name: complex.name, address: complex.address,
+      });
+      setEditNotice(`${complex.name}의 등록 도면 ${count.format(result.deletedCount)}개를 삭제했습니다.`);
+      if (result.cleanupPending) setDeleteError('일부 도면 파일의 정리가 완료되지 않았습니다. 관리자가 Storage를 확인해야 합니다.');
+      setEditingKey(null);
+      reload();
+    } catch (error) {
+      if (error instanceof RegistrationError && error.signInAgain) changeSession(null);
+      setDeleteError(error instanceof RegistrationError ? error.message : '단지 삭제 결과를 확인하지 못했습니다. 목록을 새로고침해주세요.');
+    } finally {
+      setDeletingKey(null);
+    }
+  }
+
   const plans = result && 'plans' in result ? result.plans : null;
   const complexes = useMemo(() => groupComplexes(plans ?? []), [plans]);
   const query = searchText(filter);
-  const matches = complexes.filter(complex => searchText(`${complex.name} ${complex.address}`).includes(query));
+  const matches = complexes.filter(complex => searchText(`${complex.name} ${complex.address ?? ''}`).includes(query));
   const calibrated = plans?.filter(plan => plan.real_width_mm !== null).length ?? 0;
   const loading = catalogEnabled && result === null;
 
@@ -118,18 +144,19 @@ function CatalogAdmin() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold tracking-tight">도면 카탈로그 관리</h1>
-            <p className="mt-2 text-sm leading-relaxed text-neutral-600">등록 단지와 도면을 조회하고, 운영자로 로그인해 단지를 수정하거나 도면을 등록합니다.</p>
+            <p className="mt-2 text-sm leading-relaxed text-neutral-600">등록 단지와 도면을 조회합니다. 운영자는 도면을 등록하고 단지를 수정하거나 삭제할 수 있습니다.</p>
           </div>
           {catalogEnabled && (
-            <button type="button" className={control} disabled={loading || savingEdit} onClick={reload}>
+            <button type="button" className={control} disabled={loading || changingComplex} onClick={reload}>
               <RefreshCw size={16} aria-hidden="true" /> 새로고침
             </button>
           )}
         </div>
 
-        {catalogEnabled && <CatalogRegistration session={session} setSession={changeSession} savingComplex={savingEdit}
+        {catalogEnabled && <CatalogRegistration session={session} setSession={changeSession} savingComplex={changingComplex}
           onRegistered={() => { setFilter(''); reload(); }} />}
         <p role="status" className={editNotice ? 'mt-3 text-sm font-medium text-neutral-800' : 'sr-only'}>{editNotice}</p>
+        {deleteError && <p role="alert" className="mt-3 text-sm text-red-800">{deleteError}</p>}
 
         <div role="status" className={loading ? 'mt-8 text-sm text-neutral-600' : 'sr-only'}>
           {loading ? '등록 도면을 불러오는 중입니다.' : plans ? `단지 ${count.format(matches.length)}곳이 표시됩니다.` : ''}
@@ -158,7 +185,7 @@ function CatalogAdmin() {
               {complexes.length > 0 && (
                 <div className="mb-4 mt-3 max-w-md">
                   <label htmlFor="admin-filter" className="mb-1.5 block text-sm font-semibold">단지명 또는 주소</label>
-                  <input id="admin-filter" type="search" value={filter} disabled={savingEdit} onChange={event => setFilter(event.target.value)}
+                  <input id="admin-filter" type="search" value={filter} disabled={changingComplex} onChange={event => setFilter(event.target.value)}
                     className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base sm:text-sm" />
                 </div>
               )}
@@ -173,11 +200,15 @@ function CatalogAdmin() {
                       <ComplexEditForm complex={complex} saving={savingEdit} onCancel={() => setEditingKey(null)}
                         onSave={(name, address) => saveComplex(complex, name, address)} />
                     ) : (
-                      <div className="border-t border-neutral-200 px-4 py-3">
-                        <button type="button" className={control} disabled={savingEdit} onClick={() => {
+                      <div className="flex flex-wrap gap-2 border-t border-neutral-200 px-4 py-3">
+                        <button type="button" className={control} disabled={changingComplex} onClick={() => {
                           setEditNotice('');
                           setEditingKey(complex.key);
                         }}>단지 수정</button>
+                        <button type="button" className={`${control} text-red-700`} disabled={changingComplex}
+                          onClick={() => void removeComplex(complex)}>
+                          <Trash2 size={16} aria-hidden="true" /> {deletingKey === complex.key ? '삭제 중…' : '단지 삭제'}
+                        </button>
                       </div>
                     ))}
                   </ComplexDetails>)}
@@ -206,7 +237,7 @@ function ComplexEditForm({ complex, saving, onCancel, onSave }: {
   complex: CatalogComplex;
   saving: boolean;
   onCancel: () => void;
-  onSave: (name: string, address: string) => Promise<void>;
+  onSave: (name: string, address: string | null) => Promise<void>;
 }) {
   const [error, setError] = useState('');
   const textInput = 'mt-1 block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base sm:text-sm';
@@ -215,9 +246,9 @@ function ComplexEditForm({ complex, saving, onCancel, onSave }: {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const name = String(fields.get('complex_name') ?? '').trim();
-    const address = String(fields.get('address') ?? '').trim();
-    if (!name || !address) {
-      setError('단지명과 주소를 입력해주세요.');
+    const address = String(fields.get('address') ?? '').trim() || null;
+    if (!name) {
+      setError('단지명을 입력해주세요.');
       return;
     }
     if (name === complex.name && address === complex.address) {
@@ -240,8 +271,8 @@ function ComplexEditForm({ complex, saving, onCancel, onSave }: {
           <label className="text-sm font-medium">단지명
             <input name="complex_name" defaultValue={complex.name} required maxLength={120} className={textInput} />
           </label>
-          <label className="text-sm font-medium">단지 주소
-            <input name="address" defaultValue={complex.address} required maxLength={200} className={textInput} />
+          <label className="text-sm font-medium">단지 주소 (선택)
+            <input name="address" defaultValue={complex.address ?? ''} maxLength={200} className={textInput} />
           </label>
         </div>
         {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
@@ -264,7 +295,7 @@ function ComplexDetails({ complex, children }: { complex: CatalogComplex; childr
           <Building2 size={20} className="mt-0.5 shrink-0 text-neutral-600" aria-hidden="true" />
           <span className="min-w-0 flex-1 break-words">
             <span className="block font-semibold">{complex.name}</span>
-            <span className="mt-0.5 block text-sm text-neutral-600">{complex.address}</span>
+            {complex.address && <span className="mt-0.5 block text-sm text-neutral-600">{complex.address}</span>}
           </span>
           <span className="shrink-0 text-sm tabular-nums text-neutral-600">도면 {count.format(complex.plans.length)}개</span>
           <ChevronDown size={18} className="mt-0.5 shrink-0 text-neutral-600 group-open:rotate-180" aria-hidden="true" />

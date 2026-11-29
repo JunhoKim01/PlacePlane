@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test server/floor-plan.test.mjs server/share-code.test.mjs",
+    "test": "node --experimental-strip-types --test server/floor-plan.test.mjs server/share-code.test.mjs server/catalog-contracts.test.mjs",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"
   },

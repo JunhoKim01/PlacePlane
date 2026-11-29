@@ -5,20 +5,32 @@ import { calibratedWidthMm } from './floorPlanCalibration';
 import type { CalibrationPoint } from './floorPlanCalibration';
 import FloorPlanUrlDialog from './FloorPlanUrlDialog';
 import FloorPlanCatalogSearch from './FloorPlanCatalogSearch';
+import type { CatalogFloorPlan } from './floorPlanCatalog';
+import { readDraftCatalogCalibrations, writeDraftCatalogCalibrations } from './catalogCalibrationStorage';
 import { copyProjectLink, createProjectCode, deleteProject, loadProject, ProjectError, projectCodeFromLink, saveProject, setProjectLink, sharedProjectsEnabled } from './sharedProjects';
-import { isProjectLayout, PROJECT_IMAGE_TYPES } from '../supabase/functions/_shared/projectData';
+import { isProjectLayout, MAX_CATALOG_CALIBRATIONS, PROJECT_IMAGE_TYPES } from '../supabase/functions/_shared/projectData';
 import type { FurnitureItem, ProjectLayout, ProjectRevision, Unit } from '../supabase/functions/_shared/projectData';
 import { decodeShareCode, encodeShareCode } from './shareCode';
 
 type ProjectSnapshot = { layout: ProjectLayout; image: Blob | null };
 type SavedProject = ProjectSnapshot & ProjectRevision;
+type CatalogCalibrationOverrides = Record<string, number>;
 const PROJECT_AUTOSAVE_DELAY_MS = 1000;
 const DEFAULT_PLAN_WIDTH_MM = 12000;
+const EMPTY_CATALOG_CALIBRATIONS: CatalogCalibrationOverrides = {};
+
+function calibrationForCurrentPlan(overrides: CatalogCalibrationOverrides, planId?: string): CatalogCalibrationOverrides {
+  const width = planId ? overrides[planId] : undefined;
+  return planId && width !== undefined ? { [planId]: width } : EMPTY_CATALOG_CALIBRATIONS;
+}
 
 export default function App() {
   const [storageLoaded, setStorageLoaded] = useState(false);
-  const [floorPlan, setFloorPlan] = useState<{ blob: Blob; url: string } | null>(null);
+  const [floorPlan, setFloorPlan] = useState<{ blob: Blob; url: string; catalogPlanId?: string } | null>(null);
+  const [catalogCalibrations, setCatalogCalibrations] = useState<CatalogCalibrationOverrides>(() =>
+    projectCodeFromLink() === null ? readDraftCatalogCalibrations() : EMPTY_CATALOG_CALIBRATIONS);
   const bgImage = floorPlan?.url ?? null;
+  const catalogPlanId = floorPlan?.catalogPlanId;
   const [realWidthMm, setRealWidthMm] = useState(DEFAULT_PLAN_WIDTH_MM);
   const [items, setItems] = useState<FurnitureItem[]>([]);
   const [newItem, setNewItem] = useState({ name: '', w: 2000, h: 1500 });
@@ -57,10 +69,13 @@ export default function App() {
   const projectImage = floorPlan?.blob ?? null;
   const canCreateProject = projectImage !== null || items.length > 0;
   const showCanvas = canCreateProject || savedProject !== null;
-  const editorBlocked = projectBusy === 'load' || projectBusy === 'delete' || (projectCode !== null && savedProject === null);
+  const editorBlocked = projectBusy === 'load' || projectBusy === 'delete'
+    || (projectCode === null ? projectBusy === 'save' : savedProject === null);
   const projectDirty = savedProject !== null && (projectImage !== savedProject.image
     || projectName.trim() !== savedProject.layout.name || items !== savedProject.layout.items
-    || realWidthMm !== savedProject.layout.realWidthMm || unit !== savedProject.layout.unit);
+    || realWidthMm !== savedProject.layout.realWidthMm || unit !== savedProject.layout.unit
+    || catalogPlanId !== savedProject.layout.catalogPlanId
+    || catalogCalibrations !== (savedProject.layout.catalogCalibrationOverrides ?? EMPTY_CATALOG_CALIBRATIONS));
 
   useEffect(() => () => { if (bgImage) URL.revokeObjectURL(bgImage); }, [bgImage]);
   useEffect(() => () => { imageRequestRef.current += 1; }, []);
@@ -105,6 +120,10 @@ export default function App() {
     localStorage.setItem('furniture-sim-unit', unit);
     } catch { /* Storage may be unavailable or full. */ }
   }, [items, realWidthMm, unit, storageLoaded, projectCode]);
+
+  useEffect(() => {
+    if (projectCode === null && storageLoaded) writeDraftCatalogCalibrations(catalogCalibrations);
+  }, [catalogCalibrations, projectCode, storageLoaded]);
 
   // 반응형 컨테이너 크기 추적 (창 크기 조절 시 스케일 동적 업데이트용)
   useEffect(() => {
@@ -197,7 +216,8 @@ export default function App() {
       }
       imageRequestRef.current += 1;
       setIsImportingImage(false);
-      setFloorPlan(image && url ? { blob: image, url } : null);
+      setFloorPlan(image && url ? { blob: image, url, catalogPlanId: layout.catalogPlanId } : null);
+      setCatalogCalibrations(layout.catalogCalibrationOverrides ?? EMPTY_CATALOG_CALIBRATIONS);
       setItems(layout.items);
       setRealWidthMm(layout.realWidthMm);
       setUnit(layout.unit);
@@ -222,8 +242,11 @@ export default function App() {
     if (mode === 'create' ? projectCode !== null || (!canCreateProject && !pendingCreation.current)
       : projectCode === null || !savedProject || !projectDirty) return;
 
+    const overrides = mode === 'create'
+      ? calibrationForCurrentPlan(catalogCalibrations, catalogPlanId) : catalogCalibrations;
     const snapshot: ProjectSnapshot = {
-      layout: { name: projectName.trim(), items, realWidthMm, unit },
+      layout: { name: projectName.trim(), items, realWidthMm, unit, catalogPlanId,
+        catalogCalibrationOverrides: overrides === EMPTY_CATALOG_CALIBRATIONS ? undefined : overrides },
       image: projectImage,
     };
     savingProject.current = true;
@@ -253,6 +276,7 @@ export default function App() {
         setProjectLink(result.code);
         setProjectCode(result.code);
         setSavedProject({ layout: creation.layout, image: creation.image, version: result.version, updatedAt: result.updatedAt });
+        setCatalogCalibrations(overrides);
         pendingCreation.current = null;
         setProjectStatus('프로젝트를 만들었습니다.');
       }
@@ -264,7 +288,8 @@ export default function App() {
       savingProject.current = false;
       setProjectBusy(null);
     }
-  }, [projectBusy, projectCode, projectDirty, savedProject, canCreateProject, projectName, items, realWidthMm, unit, projectImage]);
+  }, [projectBusy, projectCode, projectDirty, savedProject, canCreateProject, projectName, items, realWidthMm, unit,
+    projectImage, catalogPlanId, catalogCalibrations]);
 
   const projectEditing = Boolean(draggingItem || isCalibrating || isImportingImage);
   useEffect(() => {
@@ -319,7 +344,7 @@ export default function App() {
     }
   }
 
-  const importFloorPlan = async (blob: Blob, catalogWidthMm?: number | null): Promise<boolean> => {
+  const importFloorPlan = async (blob: Blob, catalogPlan?: CatalogFloorPlan): Promise<boolean> => {
     const request = ++imageRequestRef.current;
     setIsImportingImage(true);
     try {
@@ -328,15 +353,17 @@ export default function App() {
         URL.revokeObjectURL(imageUrl);
         return false;
       }
-      setFloorPlan({ url: imageUrl, blob });
-      if (catalogWidthMm !== undefined) setRealWidthMm(catalogWidthMm ?? DEFAULT_PLAN_WIDTH_MM);
+      const customWidth = catalogPlan ? catalogCalibrations[catalogPlan.id] : undefined;
+      setFloorPlan({ url: imageUrl, blob, catalogPlanId: catalogPlan?.id });
+      if (catalogPlan) setRealWidthMm(customWidth ?? catalogPlan.real_width_mm ?? DEFAULT_PLAN_WIDTH_MM);
       setDraggingItem(null);
       setCaptureDataUrl(null);
       setIsCaptureModalOpen(false);
       cancelCalibration();
-      showSystemMessage('success', typeof catalogWidthMm === 'number'
-        ? '도면과 등록된 실제 너비를 적용했습니다.'
-        : '도면을 적용했습니다. [정밀 캘리브레이션]으로 실제 길이를 맞춰주세요.');
+      const message = customWidth !== undefined ? '도면과 저장된 맞춤 보정값을 적용했습니다.'
+        : typeof catalogPlan?.real_width_mm === 'number' ? '도면과 등록된 보정값을 적용했습니다.'
+        : '도면을 적용했습니다. 정밀 보정으로 실제 길이를 맞춰주세요.';
+      showSystemMessage('success', message);
       return true;
     } catch (error) {
       if (request === imageRequestRef.current) {
@@ -430,16 +457,26 @@ export default function App() {
     const valMm = unit === 'cm' ? val * 10 : val;
     const rect = containerRef.current.getBoundingClientRect();
     const width = calibratedWidthMm(calibPoints[0], calibPoints[1], rect.width, rect.height, valMm);
-    if (width === null) {
-      showSystemMessage('error', '도면 너비를 계산할 수 없습니다. 측정점을 다시 지정해주세요.');
+    if (width === null || width > 10_000_000) {
+      showSystemMessage('error', '도면 너비를 1~10,000,000 mm 범위에서 보정해주세요.');
       cancelCalibration();
       return;
     }
 
-    setRealWidthMm(width);
-    showSystemMessage('success', '도면의 실제 스케일이 완벽하게 동기화되었습니다.');
+    setCustomWidth(width);
+    showSystemMessage('success', projectCode === null ? '맞춤 보정값을 이 브라우저에 저장했습니다.' : '맞춤 보정값을 적용했습니다. 프로젝트에 자동 저장합니다.');
     cancelCalibration();
   };
+
+  function setCustomWidth(width: number) {
+    setRealWidthMm(width);
+    if (!catalogPlanId || !Number.isInteger(width) || width < 1 || width > 10_000_000) return;
+    setCatalogCalibrations(previous => {
+      if (previous[catalogPlanId] === width) return previous;
+      const entries = Object.entries(previous).filter(([id]) => id !== catalogPlanId).slice(1 - MAX_CATALOG_CALIBRATIONS);
+      return { ...Object.fromEntries(entries), [catalogPlanId]: width };
+    });
+  }
 
   const cancelCalibration = () => {
     setIsCalibrating(false);
@@ -701,6 +738,9 @@ export default function App() {
           <Move className="w-5 h-5 mr-2 text-blue-600" />
           가구 배치 시뮬레이터
         </h1>
+        <span className="ml-3 rounded bg-neutral-100 px-2 py-1 text-xs font-semibold text-neutral-700">
+          {projectCode === null ? '로컬 초안' : '공유 프로젝트'}
+        </span>
       </header>
 
       {(sharedProjectsEnabled || projectCode !== null) && (
@@ -785,7 +825,9 @@ export default function App() {
             {/* 전체 수동 너비 박스 */}
             <div className="flex items-center space-x-2 bg-white border border-neutral-300 rounded-md px-2 py-1 opacity-70 hover:opacity-100 transition-opacity">
               <span className="text-xs text-neutral-500 font-medium whitespace-nowrap">전체 이미지 길이:</span>
-              <input type="number" value={unit === 'cm' ? realWidthMm / 10 : realWidthMm} onChange={(e) => { const val = Number(e.target.value); setRealWidthMm(unit === 'cm' ? Math.round(val * 10) : val); }} className="w-full text-xs outline-none bg-transparent text-right font-mono" />
+              <input type="number" value={unit === 'cm' ? realWidthMm / 10 : realWidthMm}
+                onChange={event => setCustomWidth(Math.round(Number(event.target.value) * (unit === 'cm' ? 10 : 1)))}
+                className="w-full text-xs outline-none bg-transparent text-right font-mono" />
               <span className="text-xs text-neutral-400 font-mono">{unit}</span>
             </div>
 
@@ -795,7 +837,7 @@ export default function App() {
               className="w-full flex items-center justify-center py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-xs font-bold hover:bg-blue-100 transition-colors"
             >
               <Crosshair className="w-3.5 h-3.5 mr-1" />
-              정밀 캘리브레이션 (비율 맞추기)
+              정밀 캘리브레이션 (맞춤 보정)
             </button>
           </div>
 

@@ -6,7 +6,7 @@ import {
 import type { CatalogFloorPlan } from './floorPlanCatalog';
 import { prepareFloorPlan } from './floorPlanImage';
 
-type ApplyPlan = (image: Blob, realWidthMm: number | null) => Promise<boolean>;
+type ApplyPlan = (image: Blob, plan: CatalogFloorPlan) => Promise<boolean>;
 type SearchResult = { plans: CatalogFloorPlan[] } | { error: string };
 type Preview = { blob: Blob; url: string };
 
@@ -101,7 +101,7 @@ function CatalogDialog({ term, onClose, onApply }: {
     setApplying(true);
     setPreviewError('');
     try {
-      if (await onApply(preview.blob, selected.real_width_mm)) {
+      if (await onApply(preview.blob, selected)) {
         onClose();
       } else {
         setPreviewError('도면을 적용하지 못했습니다. 기존 도면을 유지했습니다.');
@@ -148,7 +148,7 @@ function CatalogDialog({ term, onClose, onApply }: {
                       onClick={() => { setPreview(null); setPreviewError(''); setSelected({ ...plan }); }}
                       className="w-full break-words rounded-md border border-neutral-200 px-3 py-2 text-start hover:bg-neutral-50 aria-pressed:border-blue-400 aria-pressed:bg-blue-50">
                       <span className="block text-sm font-semibold">{plan.complex_name}</span>
-                      <span className="block text-xs text-neutral-600">{plan.address}</span>
+                      {plan.address && <span className="block text-xs text-neutral-600">{plan.address}</span>}
                       <span className="mt-1 block text-xs text-blue-800">전용 {plan.exclusive_area_m2}㎡ · {plan.plan_type}</span>
                     </button>
                   </li>
@@ -164,8 +164,8 @@ function CatalogDialog({ term, onClose, onApply }: {
                   <img src={preview.url} alt={`${selected.complex_name} ${selected.plan_type} 도면`}
                     className="max-h-[35vh] w-full rounded border bg-white object-contain" />
                   <p className="text-xs text-neutral-600">{selected.real_width_mm === null
-                    ? '적용한 뒤 실제 길이를 보정해주세요.'
-                    : '등록된 실제 너비를 함께 적용합니다.'}</p>
+                    ? '등록된 너비가 없는 도면입니다. 저장한 보정값이 없으면 적용 후 보정하세요.'
+                    : '저장된 맞춤 보정값이 있으면 그 값을 적용하고, 처음에는 등록된 너비를 사용합니다.'}</p>
                   <button type="button" disabled={applying} onClick={() => void apply()}
                     className="w-full rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
                     {applying ? '적용 중…' : '이 도면 사용'}

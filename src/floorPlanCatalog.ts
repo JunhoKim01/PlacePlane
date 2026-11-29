@@ -1,7 +1,8 @@
 export type CatalogFloorPlan = {
   id: string;
   complex_name: string;
-  address: string;
+  /** 주소가 없는 단지는 null. 공백만 있는 값은 null로 읽고, 그 밖의 저장된 값은 공백 포함 그대로다. */
+  address: string | null;
   plan_type: string;
   exclusive_area_m2: number;
   image_path: string;
@@ -16,11 +17,23 @@ export const catalogEnabled = Boolean(baseUrl && publishableKey);
 export const CATALOG_QUERY_LIMIT = 80;
 export const CATALOG_RESULT_LIMIT = 30;
 
+/** 신규 입력 전용: 앞뒤 공백을 제거하고, 빈 값은 null이다. 저장된 옛 값을 바꾸는 데 쓰지 않는다. */
+export function normalizeCatalogAddress(address: string | null | undefined): string | null {
+  const trimmed = address?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/** 읽기 전용: 공백만 있는 값은 null, 그 밖의 값은 저장된 그대로 둔다(옛 공백 포함 정체성 보존). */
+function readCatalogAddress(address: string | null): string | null {
+  return address === null || address.trim() === '' ? null : address;
+}
+
 function isCatalogPlan(value: unknown): value is CatalogFloorPlan {
   if (value === null || typeof value !== 'object') return false;
   const row = value as Record<string, unknown>;
   return typeof row.id === 'string'
-    && typeof row.complex_name === 'string' && typeof row.address === 'string' && typeof row.plan_type === 'string'
+    && typeof row.complex_name === 'string' && (row.address === null || typeof row.address === 'string')
+    && typeof row.plan_type === 'string'
     && typeof row.exclusive_area_m2 === 'number' && Number.isFinite(row.exclusive_area_m2) && row.exclusive_area_m2 > 0
     && typeof row.image_path === 'string' && imagePath.test(row.image_path)
     && (row.real_width_mm === null || (typeof row.real_width_mm === 'number' && Number.isInteger(row.real_width_mm)
@@ -69,7 +82,7 @@ export async function listFloorPlanCatalog(signal: AbortSignal): Promise<Catalog
 async function readCatalogPlans(response: Response): Promise<CatalogFloorPlan[]> {
   const results: unknown = await response.json();
   if (!Array.isArray(results) || !results.every(isCatalogPlan)) throw new Error('도면 목록을 읽을 수 없습니다.');
-  return results;
+  return results.map(plan => ({ ...plan, address: readCatalogAddress(plan.address) }));
 }
 
 export function getCatalogImageUrl(plan: CatalogFloorPlan): string {

@@ -13,22 +13,21 @@ const alertStyle = 'rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm
 type ImagePreview = { file: File; url: string } | { file: File; error: string };
 type RegistrationAttempt = { userId: string; id: string; file: File; fields: string };
 
-function readFields(form: HTMLFormElement): CatalogPlanFields {
+function readFields(form: HTMLFormElement, widthMm: number): CatalogPlanFields {
   const data = new FormData(form);
   const read = (name: string) => String(data.get(name) ?? '').trim();
   const complexName = read('complex_name');
-  const address = read('address');
+  const address = read('address') || null;
   const planType = read('plan_type');
-  if (!complexName || !address || !planType) {
-    throw new RegistrationError('단지명, 주소, 타입을 입력해주세요.');
+  if (!complexName || !planType) {
+    throw new RegistrationError('단지명과 타입을 입력해주세요.');
   }
-  const width = read('real_width_mm');
   return {
     complex_name: complexName,
     address,
     plan_type: planType,
     exclusive_area_m2: Number(read('exclusive_area_m2')),
-    real_width_mm: width ? Number(width) : null,
+    real_width_mm: widthMm,
   };
 }
 
@@ -46,7 +45,7 @@ export default function CatalogRegistration({ session, setSession, savingComplex
   const [message, setMessage] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImagePreview | null>(null);
-  const [widthMm, setWidthMm] = useState('');
+  const [widthMm, setWidthMm] = useState<number | null>(null);
   const attempt = useRef<RegistrationAttempt | null>(null);
   const registrationForm = useRef<HTMLFormElement>(null);
 
@@ -96,13 +95,17 @@ export default function CatalogRegistration({ session, setSession, savingComplex
 
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session || saving || !file || preview?.file !== file || !('url' in preview)) return;
+    if (!session || saving || savingComplex || !file || preview?.file !== file || !('url' in preview)) return;
+    if (widthMm === null) {
+      setSaveError('등록 전에 도면에서 두 점을 선택해 실제 너비를 보정해주세요.');
+      return;
+    }
     const form = event.currentTarget;
     setSaving(true);
     setSaveError('');
     setMessage('');
     try {
-      const fields = readFields(form);
+      const fields = readFields(form, widthMm);
       const fingerprint = JSON.stringify(fields);
       if (attempt.current?.file !== file || attempt.current.fields !== fingerprint || attempt.current.userId !== session.userId) {
         attempt.current = { userId: session.userId, id: crypto.randomUUID(), file, fields: fingerprint };
@@ -112,7 +115,7 @@ export default function CatalogRegistration({ session, setSession, savingComplex
       attempt.current = null;
       setFile(null);
       setPreview(null);
-      setWidthMm('');
+      setWidthMm(null);
       setMessage(`${fields.complex_name} ${fields.plan_type} 도면을 등록했습니다.`);
       onRegistered();
     } catch (error) {
@@ -129,7 +132,7 @@ export default function CatalogRegistration({ session, setSession, savingComplex
     setHasDraftForm(false);
     setFile(null);
     setPreview(null);
-    setWidthMm('');
+    setWidthMm(null);
     setSaveError('');
     setMessage('');
     attempt.current = null;
@@ -162,7 +165,7 @@ export default function CatalogRegistration({ session, setSession, savingComplex
           </button>
         )}
 
-        {session && <CatalogLookup session={session} disabled={saving} onExpired={() => {
+        {session && <CatalogLookup session={session} disabled={saving || savingComplex} onExpired={() => {
           setSession(null);
           setSaveError('로그인이 만료되었습니다. 다시 로그인해주세요.');
         }} onFill={fields => {
@@ -174,14 +177,14 @@ export default function CatalogRegistration({ session, setSession, savingComplex
 
         {hasDraftForm && (
           <form aria-label="공개 도면 등록" ref={registrationForm} onSubmit={register}>
-            <fieldset disabled={saving || !session} className="space-y-4">
+            <fieldset disabled={saving || savingComplex || !session} className="space-y-4">
               <p className="text-sm text-neutral-700">공개 배포가 가능한 도면만 올려주세요. 등록하면 단지 검색에 표시됩니다.</p>
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block text-sm font-medium">단지명
                   <input name="complex_name" required maxLength={120} className={inputStyle} />
                 </label>
-                <label className="block text-sm font-medium">단지 주소
-                  <input name="address" required maxLength={200} className={inputStyle} />
+                <label className="block text-sm font-medium">단지 주소 (선택)
+                  <input name="address" maxLength={200} className={inputStyle} />
                   <span className="mt-1 block text-xs font-normal text-neutral-600">같은 이름의 단지를 구분하고 주소로 검색할 때 사용합니다.</span>
                 </label>
                 <label className="block text-sm font-medium">타입
@@ -196,9 +199,10 @@ export default function CatalogRegistration({ session, setSession, savingComplex
                 <input name="image" type="file" accept={catalogImageTypes.join(',')} required
                   className="mt-1 block w-full text-base file:me-3 file:min-h-11 file:rounded-lg file:border file:border-neutral-300 file:bg-neutral-100 file:px-3 file:text-sm file:font-medium sm:text-sm"
                   onChange={event => {
-                    if (file) setWidthMm('');
+                    setWidthMm(null);
                     setFile(event.target.files?.[0] ?? null);
                     setPreview(null);
+                    setSaveError('');
                     setMessage('');
                   }} />
               </label>
@@ -206,13 +210,13 @@ export default function CatalogRegistration({ session, setSession, savingComplex
               {currentPreview && 'error' in currentPreview && <p role="alert" className={alertStyle}>{currentPreview.error}</p>}
               {currentPreview && 'url' in currentPreview && (
                 <FloorPlanCalibrationPreview key={currentPreview.url} url={currentPreview.url}
-                  onApply={value => setWidthMm(String(value))} />
+                  onApply={value => { setWidthMm(value); setSaveError(''); }} />
               )}
-              <label className="block max-w-sm text-sm font-medium">이미지 전체 실제 너비 (mm, 선택)
-                <input name="real_width_mm" type="number" inputMode="numeric" min="1" max="10000000" step="1"
-                  value={widthMm} onChange={event => setWidthMm(event.target.value)} className={inputStyle} />
-              </label>
-              <button type="submit" className={primary} disabled={!currentPreview || !('url' in currentPreview)}>
+              <p id="registration-calibration-status" role="status" className="text-sm font-medium text-neutral-700">
+                {widthMm === null ? '등록하려면 도면의 실제 너비를 두 점으로 보정하세요.' : `보정 완료 · 도면 전체 너비 ${widthMm.toLocaleString('ko-KR')} mm`}
+              </p>
+              <button type="submit" className={primary} aria-describedby="registration-calibration-status"
+                disabled={widthMm === null || !currentPreview || !('url' in currentPreview)}>
                 {saving ? '등록 중…' : '공개 도면 등록'}
               </button>
             </fieldset>

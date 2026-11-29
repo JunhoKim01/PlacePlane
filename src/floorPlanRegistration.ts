@@ -1,3 +1,4 @@
+import { normalizeCatalogAddress } from './floorPlanCatalog';
 import type { CatalogFloorPlan } from './floorPlanCatalog';
 import type { CatalogLookupRequest } from '../supabase/functions/_shared/catalogLookup';
 
@@ -15,8 +16,13 @@ const extensions: Readonly<Record<string, string>> = {
 export const catalogImageTypes = Object.keys(extensions);
 
 export type OperatorSession = { userId: string; accessToken: string };
-export type CatalogPlanFields = Omit<CatalogFloorPlan, 'id' | 'image_path'>;
-export type CatalogComplexIdentity = Pick<CatalogPlanFields, 'complex_name' | 'address'>;
+/** 새 도면은 실측 너비(mm)가 필수다. 기존 행의 NULL은 CatalogFloorPlan에서만 허용된다. */
+export type CatalogPlanFields = Omit<CatalogFloorPlan, 'id' | 'image_path' | 'real_width_mm'> & { real_width_mm: number };
+export type CatalogComplexIdentity = Pick<CatalogFloorPlan, 'complex_name' | 'address'>;
+
+function isRealWidthMm(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 10_000_000;
+}
 
 export class RegistrationError extends Error {
   constructor(message: string, readonly signInAgain = false) {
@@ -81,7 +87,7 @@ export async function updateCatalogComplex(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       anchor_id: anchorId, old_name: current.complex_name, old_address: current.address,
-      new_name: updated.complex_name, new_address: updated.address,
+      new_name: updated.complex_name, new_address: normalizeCatalogAddress(updated.address),
     }),
     signal: AbortSignal.timeout(10000),
   }, session);
@@ -95,12 +101,46 @@ export async function updateCatalogComplex(
   throw new RegistrationError('단지 수정 결과를 확인하지 못했습니다. 같은 정보로 다시 시도해주세요.');
 }
 
+export type CatalogDeleteResult = { deletedCount: number; cleanupPending?: boolean };
+
+/** 등록 단지의 모든 도면을 지운다. 파일 정리가 끝나지 않으면 cleanupPending이 true다. */
+export async function deleteCatalogComplex(
+  session: OperatorSession,
+  anchorId: string,
+  current: CatalogComplexIdentity,
+): Promise<CatalogDeleteResult> {
+  if (!uuid.test(anchorId)) throw new RegistrationError('삭제할 단지 정보를 확인해주세요.');
+  const response = await request('/functions/v1/catalog-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      anchorId, name: current.complex_name, address: current.address,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  }, session);
+  const data = await response.json().catch(() => null);
+  if (response.ok && Number.isInteger(data?.deletedCount) && data.deletedCount > 0
+    && (data.cleanupPending === undefined || typeof data.cleanupPending === 'boolean')) {
+    return data.cleanupPending ? { deletedCount: data.deletedCount, cleanupPending: true }
+      : { deletedCount: data.deletedCount };
+  }
+  if (response.status === 401) throw new RegistrationError('로그인이 만료되었습니다. 다시 로그인해주세요.', true);
+  if (response.status === 403) throw new RegistrationError('단지 삭제 권한을 확인해주세요.');
+  if (response.status === 404) throw new RegistrationError('단지 정보가 이미 변경되었거나 삭제되었습니다. 새로고침 후 다시 확인해주세요.');
+  if (response.status === 400 && typeof data?.error === 'string') throw new RegistrationError(data.error);
+  throw new RegistrationError('단지 삭제 결과를 확인하지 못했습니다. 새로고침 후 다시 확인해주세요.');
+}
+
 export async function registerCatalogPlan(
   session: OperatorSession,
   id: string,
-  fields: CatalogPlanFields,
+  inputFields: CatalogPlanFields,
   file: File,
 ): Promise<void> {
+  const fields: CatalogPlanFields = { ...inputFields, address: normalizeCatalogAddress(inputFields.address) };
+  if (!isRealWidthMm(fields.real_width_mm)) {
+    throw new RegistrationError('도면의 실제 너비를 두 점으로 보정한 뒤 등록해주세요.');
+  }
   const extension = extensions[file.type];
   if (!extension) throw new RegistrationError('PNG, JPG, WebP, GIF 파일을 선택해주세요.');
   const imagePath = `admin/${id}.${extension}`;
@@ -147,6 +187,9 @@ export async function registerCatalogPlan(
       : `${duplicate} 업로드한 파일은 Storage에서 확인해주세요.`);
   }
 
+  const failure = await insert.json().catch(() => null);
+  if (failure?.code === '23502') throw new RegistrationError('도면의 실제 너비를 두 점으로 보정한 뒤 등록해주세요.');
+  if (failure?.code === 'P0003') throw new RegistrationError('이전에 삭제된 도면 파일 경로와 충돌합니다. 새로 등록해주세요.');
   throw writeError(insert.status, '도면 목록에 등록하지 못했습니다.');
 }
 

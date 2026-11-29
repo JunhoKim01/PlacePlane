@@ -5,3 +5,6 @@ verify_jwt = false
 
 [functions.catalog-lookup]
 verify_jwt = false
+
+[functions.catalog-delete]
+verify_jwt = false
