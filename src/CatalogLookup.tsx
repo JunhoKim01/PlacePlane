@@ -10,22 +10,42 @@ import type { ApartmentMatch, ApartmentType } from './floorPlanCatalog';
 const input = 'mt-1 block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base sm:text-sm';
 const button = 'min-h-11 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50';
 
+function normalize(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/\s/g, '');
+}
+
+function provinceName(value: string): string {
+  return value.replace(/^(충청|전라|경상)([남북])도$/, (_, region: string, direction: string) => region[0] + direction)
+    .replace(/(?:특별자치시|특별자치도|광역시|특별시|도)$/, '');
+}
+
+function addressKey(value: string): string {
+  const [province, ...rest] = value.trim().split(/\s+/);
+  return normalize(`${provinceName(province)} ${rest.join(' ')}`);
+}
+
+function tradeTarget(apartment: ApartmentMatch | null) {
+  if (!apartment?.address) return null;
+  const address = apartment.address.trim().replace(/\s+/g, ' ');
+  const lot = address.match(/^(.+(?:읍|면|동|리)) \d+(?:-\d+)?$/);
+  const province = provinces.find(([, name]) => name === provinceName(address.split(' ')[0]))?.[0];
+  return lot && province ? { province, region: lot[1], address, name: apartment.name } : null;
+}
+
 export default function CatalogLookup({ session, disabled, onFill, onExpired }: {
   session: OperatorSession;
   disabled: boolean;
   onFill: (fields: { complex_name?: string; address?: string; exclusive_area_m2?: string; plan_type?: string }) => void;
   onExpired: () => void;
 }) {
-  const [candidates, setCandidates] = useState<ComplexCandidate[] | null>(null);
   const [apartments, setApartments] = useState<ApartmentMatch[] | null>(null);
   const [selectedApartment, setSelectedApartment] = useState<ApartmentMatch | null>(null);
   const [types, setTypes] = useState<ApartmentType[] | null>(null);
-  const [directoryError, setDirectoryError] = useState(false);
-  const [selected, setSelected] = useState<ComplexCandidate | null>(null);
   const [addresses, setAddresses] = useState<AddressCandidate[] | null>(null);
   const [failedMonths, setFailedMonths] = useState<string[]>([]);
   const [pending, setPending] = useState<'complexes' | 'areas' | 'types' | null>(null);
   const [error, setError] = useState('');
+  const trade = tradeTarget(selectedApartment);
 
   function failed(cause: unknown) {
     if (cause instanceof RegistrationError && cause.signInAgain) onExpired();
@@ -37,12 +57,9 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
     if (pending) return;
     const fields = new FormData(event.currentTarget);
     setPending('complexes');
-    setCandidates(null);
     setApartments(null);
     setSelectedApartment(null);
     setTypes(null);
-    setDirectoryError(false);
-    setSelected(null);
     setAddresses(null);
     setFailedMonths([]);
     setError('');
@@ -50,16 +67,7 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
       const province = String(fields.get('province'));
       const name = String(fields.get('name')).trim();
       const region = provinces.find(([code]) => code === province)?.[1];
-      const [directory, publicLookup] = await Promise.allSettled([
-        searchApartmentDirectory(region ? `${region} ${name}` : name, new AbortController().signal),
-        province ? lookupCatalog<{ complexes: ComplexCandidate[] }>(session, { action: 'complexes', province, name })
-          : Promise.resolve({ complexes: null }),
-      ]);
-      if (directory.status === 'fulfilled') setApartments(directory.value);
-      else setDirectoryError(true);
-      if (publicLookup.status === 'rejected') throw publicLookup.reason;
-      if (province && !Array.isArray(publicLookup.value.complexes)) throw new Error('Missing complexes');
-      setCandidates(publicLookup.value.complexes);
+      setApartments(await searchApartmentDirectory(region ? `${region} ${name}` : name, new AbortController().signal));
     } catch (cause) {
       failed(cause);
     } finally {
@@ -67,24 +75,31 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
     }
   }
 
-  async function select(complex: ComplexCandidate) {
-    if (pending || disabled) return;
-    setSelectedApartment(null);
-    setTypes(null);
-    setSelected(complex);
+  async function lookupTradeAreas() {
+    if (pending || disabled || !trade) return;
     setAddresses(null);
     setFailedMonths([]);
     setPending('areas');
     setError('');
-    if (selected?.code !== complex.code) {
-      onFill({ complex_name: complex.name, address: '', exclusive_area_m2: '', plan_type: '' });
-    }
     try {
+      const name = trade.name.replace(/\s*아파트$/, '').trim() || trade.name;
+      const { complexes } = await lookupCatalog<{ complexes: ComplexCandidate[] }>(
+        session, { action: 'complexes', province: trade.province, name },
+      );
+      if (!Array.isArray(complexes)) throw new Error('Missing complexes');
+      const matches = complexes.filter(candidate =>
+        normalize(candidate.name.replace(/\s*아파트$/, '')) === normalize(name)
+        && addressKey(candidate.region) === addressKey(trade.region),
+      );
+      if (matches.length !== 1) {
+        setAddresses([]);
+        return;
+      }
       const data = await lookupCatalog<{ addresses: AddressCandidate[]; failedMonths?: string[] }>(
-        session, { action: 'areas', complex },
+        session, { action: 'areas', complex: matches[0] },
       );
       if (!Array.isArray(data.addresses)) throw new Error('Missing addresses');
-      setAddresses(data.addresses);
+      setAddresses(data.addresses.filter(candidate => addressKey(candidate.address) === addressKey(trade.address)));
       setFailedMonths(data.failedMonths ?? []);
     } catch (cause) {
       failed(cause);
@@ -95,7 +110,6 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
 
   async function selectApartment(apartment: ApartmentMatch) {
     if (pending || disabled) return;
-    setSelected(null);
     setAddresses(null);
     setFailedMonths([]);
     setSelectedApartment(apartment);
@@ -137,8 +151,7 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
           ? '확인된 타입을 찾는 중입니다.' : '실거래에서 주소와 전용면적을 찾는 중입니다.'}
       </p>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
-      {directoryError && <p role="status" className="text-sm text-neutral-700">전국 단지 목록을 불러오지 못했습니다.</p>}
-      {apartments?.length === 0 && !candidates?.length && <p role="status" className="text-sm">일치하는 단지를 찾지 못했습니다. 단지명을 확인하거나 아래 등록 폼에 직접 입력해주세요.</p>}
+      {apartments?.length === 0 && <p role="status" className="text-sm">일치하는 단지를 찾지 못했습니다. 단지명을 확인하거나 아래 등록 폼에 직접 입력해주세요.</p>}
       {!!apartments?.length && (
         <div className="space-y-2">
           <h3 className="text-sm font-semibold">전국 단지 목록</h3>
@@ -153,7 +166,7 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
               </li>
             ))}
           </ul>
-          {types?.length === 0 && <p role="status" className="text-sm">타입 정보가 아직 확인되지 않았습니다. 도면에서 확인한 타입과 전용면적을 입력해주세요.</p>}
+          {types?.length === 0 && <p role="status" className="text-sm">타입 정보가 아직 확인되지 않았습니다. 도면에서 확인한 타입을 등록 폼에 입력해주세요.</p>}
           {!!types?.length && <ul aria-label="확인된 타입" className="flex flex-wrap gap-2">
             {types.map(type => (
               <li key={`${type.name}\n${type.area}`}>
@@ -165,29 +178,19 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
               </li>
             ))}
           </ul>}
+          {trade && pending !== 'types' && addresses === null && (
+            <button type="button" disabled={disabled || !!pending} onClick={() => void lookupTradeAreas()}
+              className="min-h-11 px-2 text-sm text-blue-800 underline underline-offset-2 disabled:opacity-50">
+              실거래 전용면적 조회
+            </button>
+          )}
         </div>
       )}
       {!!failedMonths.length && <p role="status" className="text-sm text-neutral-700">
         일부 월의 거래를 불러오지 못했습니다. 조회가 완료된 월의 결과를 표시합니다.
       </p>}
-      {candidates?.length === 0 && !!apartments?.length && <p role="status" className="text-sm">선택한 지역에서 실거래를 조회할 단지를 찾지 못했습니다.</p>}
-      {!!candidates?.length && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-semibold">실거래 면적 찾기</h3>
-          <ul className="max-h-56 space-y-2 overflow-y-auto" aria-label="K-apt 단지 후보">
-            {candidates.map(candidate => (
-              <li key={candidate.code}>
-                <button type="button" disabled={disabled || !!pending} aria-pressed={selected?.code === candidate.code}
-                  onClick={() => void select(candidate)} className={`${button} w-full break-words text-start aria-pressed:border-blue-700`}>
-                  {candidate.name}<span className="ms-2 font-normal text-neutral-700">{candidate.region}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
       {addresses?.length === 0 && <p role="status" className="text-sm">
-        조회한 거래에서 일치하는 지번을 찾지 못했습니다. 주소와 면적을 직접 입력할 수 있습니다.
+        선택한 단지의 실거래 면적을 확인하지 못했습니다. 등록 폼에 직접 입력할 수 있습니다.
       </p>}
       {!!addresses?.length && (
         <div className="space-y-3 border-t border-neutral-200 pt-3">
@@ -200,7 +203,7 @@ export default function CatalogLookup({ session, disabled, onFill, onExpired }: 
                 <div className="flex flex-wrap gap-2">
                   {candidate.areas.map(area => (
                     <button key={area} type="button" disabled={disabled} className={button}
-                      onClick={() => onFill({ address: candidate.address, exclusive_area_m2: area })}>
+                      onClick={() => onFill({ exclusive_area_m2: area, plan_type: '' })}>
                       {area}㎡ 선택<span className="sr-only"> ({candidate.address})</span>
                     </button>
                   ))}
