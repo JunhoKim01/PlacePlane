@@ -98,3 +98,85 @@ export async function getCatalogImage(plan: CatalogFloorPlan, signal: AbortSigna
   if (!response.ok) throw new Error('등록된 도면 이미지를 가져오지 못했습니다.');
   return response.blob();
 }
+
+export type ApartmentMatch = { id: string; name: string; address: string | null };
+export type ApartmentType = { name: string; area: string; plans: CatalogFloorPlan[] };
+
+const apartmentTimeoutMs = 15_000;
+const apartmentSearchLimit = 31;
+const apartmentIdPattern = /^[0-9]{8,20}$/;
+const apartmentAreaPattern = /^(?:0|[1-9]\d{0,4})(?:\.\d{1,6})?$/;
+
+const apartmentResponseError = () => new Error('아파트 정보 응답 형식이 올바르지 않습니다.');
+
+function asApartmentRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw apartmentResponseError();
+  return value as Record<string, unknown>;
+}
+
+function asApartmentText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') throw apartmentResponseError();
+  const text = value.trim();
+  if (text.length === 0 || text.length > maxLength) throw apartmentResponseError();
+  return text;
+}
+
+async function postApartmentRpc(name: string, body: Record<string, string>, signal: AbortSignal): Promise<unknown> {
+  if (!catalogEnabled) throw new Error('아파트 정보 기능이 설정되지 않았습니다.');
+  const combined = AbortSignal.any([signal, AbortSignal.timeout(apartmentTimeoutMs)]);
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/rest/v1/rpc/${name}`, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { apikey: publishableKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      signal: combined,
+    });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error('아파트 정보를 불러오지 못했습니다. 네트워크 상태를 확인해 주세요.');
+  }
+  if (!response.ok) throw new Error('단지 정보를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
+  try {
+    return await response.json();
+  } catch {
+    throw apartmentResponseError();
+  }
+}
+
+export async function searchApartmentDirectory(term: string, signal: AbortSignal): Promise<ApartmentMatch[]> {
+  const query = term.trim();
+  if (!/[가-힣A-Za-z0-9]/.test(query)) return [];
+  if (query.length > 100) throw new Error('검색어가 너무 깁니다.');
+  const raw = await postApartmentRpc('apartment_directory_search', { term: query }, signal);
+  if (!Array.isArray(raw) || raw.length > apartmentSearchLimit) throw apartmentResponseError();
+  return raw.map((item): ApartmentMatch => {
+    const row = asApartmentRecord(item);
+    const id = asApartmentText(row.id, 64);
+    if (!apartmentIdPattern.test(id)) throw apartmentResponseError();
+    return {
+      id,
+      name: asApartmentText(row.name, 120),
+      address: row.address === null ? null : asApartmentText(row.address, 200),
+    };
+  });
+}
+
+export async function listApartmentTypes(id: string, signal: AbortSignal): Promise<ApartmentType[]> {
+  if (!apartmentIdPattern.test(id)) throw new Error('아파트 식별자가 올바르지 않습니다.');
+  const raw = await postApartmentRpc('apartment_directory_types_for', { target_id: id }, signal);
+  if (!Array.isArray(raw)) throw apartmentResponseError();
+  return raw.map((item): ApartmentType => {
+    const row = asApartmentRecord(item);
+    const area = asApartmentText(row.area, 20);
+    if (!apartmentAreaPattern.test(area) || Number(area) <= 0) throw apartmentResponseError();
+    const plans = row.plans;
+    if (!Array.isArray(plans)) throw apartmentResponseError();
+    const validPlans = plans.map((plan): CatalogFloorPlan => {
+      if (!isCatalogPlan(plan)) throw apartmentResponseError();
+      return { ...plan, address: readCatalogAddress(plan.address) };
+    });
+    return { name: asApartmentText(row.name, 80), area, plans: validPlans };
+  });
+}

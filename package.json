@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test server/floor-plan.test.mjs server/share-code.test.mjs server/catalog-contracts.test.mjs server/catalog-operator-session.test.mjs server/draft-floor-plan-storage.test.mjs",
+    "test": "node --experimental-strip-types --test server/floor-plan.test.mjs server/share-code.test.mjs server/catalog-contracts.test.mjs server/catalog-operator-session.test.mjs server/draft-floor-plan-storage.test.mjs server/apartment-directory-import.test.mjs",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"
   },
