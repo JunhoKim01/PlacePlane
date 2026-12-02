@@ -1,9 +1,12 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.112.3';
-import { createSharedProjectsHandler } from './handler.ts';
+import { CatalogImageUnavailableError, createSharedProjectsHandler } from './handler.ts';
 import type { ProjectStore, StoredProject, StoredRevision } from './handler.ts';
 
 const bucket = 'shared-floor-plans';
-const columns = 'id, layout, image_path, version, updated_at';
+const catalogBucket = 'catalog-floor-plans';
+const columns = 'id, layout, image_path, catalog_image_path, version, updated_at';
+// guard_shared_project_catalog_image 트리거가 던지는 SQLSTATE.
+const CATALOG_IMAGE_UNAVAILABLE = 'PC001';
 
 function createStore(): ProjectStore | null {
   const url = Deno.env.get('SUPABASE_URL');
@@ -15,6 +18,7 @@ function createStore(): ProjectStore | null {
   });
   const projects = () => supabase.from('shared_projects');
   const storage = supabase.storage.from(bucket);
+  const catalogStorage = supabase.storage.from(catalogBucket);
 
   return {
     async findByCodeHash(codeHash) {
@@ -25,12 +29,14 @@ function createStore(): ProjectStore | null {
     async insert(row) {
       const { data, error } = await projects().insert(row).select('version, updated_at').single<StoredRevision>();
       if (error?.code === '23505') return null;
+      if (error?.code === CATALOG_IMAGE_UNAVAILABLE) throw new CatalogImageUnavailableError();
       if (error || !data) throw error ?? new Error('Created project missing');
       return data;
     },
     async update(id, expectedVersion, row) {
       const { data, error } = await projects().update(row).eq('id', id).eq('version', expectedVersion)
         .select('version, updated_at').maybeSingle<StoredRevision>();
+      if (error?.code === CATALOG_IMAGE_UNAVAILABLE) throw new CatalogImageUnavailableError();
       if (error) throw error;
       return data;
     },
@@ -57,6 +63,25 @@ function createStore(): ProjectStore | null {
     async removeImage(path) {
       const { error } = await storage.remove([path]);
       if (error) throw error;
+    },
+    async downloadCatalogImage(path) {
+      const { data, error } = await catalogStorage.download(path);
+      if (error || !data) throw error ?? new Error('Catalog floor plan image missing');
+      return data;
+    },
+    async isCatalogImageCleanupCandidate(path) {
+      const { data, error } = await supabase.rpc('catalog_image_cleanup_candidate', { image_path: path });
+      if (error) throw error;
+      return data === true;
+    },
+    async removeCatalogImage(path) {
+      const { error } = await catalogStorage.remove([path]);
+      if (error) throw error;
+    },
+    async recordCatalogImageCleanup(path) {
+      const { data, error } = await supabase.rpc('record_catalog_file_cleanup', { paths: [path] });
+      if (error) throw error;
+      return Array.isArray(data) && data.length === 0;
     },
   };
 }

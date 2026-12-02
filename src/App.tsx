@@ -10,11 +10,12 @@ import { readDraftCatalogCalibrations, writeDraftCatalogCalibrations } from './c
 import { readDraftFloorPlan, writeDraftFloorPlan } from './draftFloorPlanStorage';
 import type { DraftFloorPlan } from './draftFloorPlanStorage';
 import { copyProjectLink, createProjectCode, deleteProject, loadProject, ProjectError, projectCodeFromLink, saveProject, setProjectLink, sharedProjectsEnabled } from './sharedProjects';
+import type { CatalogImageSource } from './sharedProjects';
 import { isProjectLayout, MAX_CATALOG_CALIBRATIONS, PROJECT_IMAGE_TYPES } from '../supabase/functions/_shared/projectData';
 import type { FurnitureItem, ProjectLayout, ProjectRevision, Unit } from '../supabase/functions/_shared/projectData';
 import { decodeShareCode, encodeShareCode } from './shareCode';
 
-type ProjectSnapshot = { layout: ProjectLayout; image: Blob | null };
+type ProjectSnapshot = { layout: ProjectLayout; image: Blob | null; catalogImageSource?: CatalogImageSource };
 type SavedProject = ProjectSnapshot & ProjectRevision;
 type CatalogCalibrationOverrides = Record<string, number>;
 const PROJECT_AUTOSAVE_DELAY_MS = 1000;
@@ -38,6 +39,7 @@ export default function App() {
     projectCodeFromLink() === null ? readDraftCatalogCalibrations() : EMPTY_CATALOG_CALIBRATIONS);
   const bgImage = floorPlan?.url ?? null;
   const catalogPlanId = floorPlan?.catalogPlanId;
+  const catalogImagePath = floorPlan?.catalogImagePath;
   const [realWidthMm, setRealWidthMm] = useState(DEFAULT_PLAN_WIDTH_MM);
   const [items, setItems] = useState<FurnitureItem[]>([]);
   const [newItem, setNewItem] = useState({ name: '', w: 2000, h: 1500 });
@@ -271,6 +273,7 @@ export default function App() {
       layout: { name: projectName.trim(), items, realWidthMm, unit, catalogPlanId,
         catalogCalibrationOverrides: overrides === EMPTY_CATALOG_CALIBRATIONS ? undefined : overrides },
       image: projectImage,
+      catalogImageSource: catalogPlanId && catalogImagePath ? { planId: catalogPlanId, imagePath: catalogImagePath } : undefined,
     };
     savingProject.current = true;
     setProjectBusy('save');
@@ -279,8 +282,12 @@ export default function App() {
     setProjectSaveFailed(false);
     try {
       if (projectCode !== null && savedProject) {
-        const result = await saveProject(snapshot.layout, snapshot.image === savedProject.image ? null : snapshot.image,
-          { code: projectCode, version: savedProject.version }, { removeImage: snapshot.image === null && savedProject.image !== null });
+        const imageChanged = snapshot.image !== savedProject.image;
+        const result = await saveProject(snapshot.layout, imageChanged ? snapshot.image : null,
+          { code: projectCode, version: savedProject.version }, {
+            removeImage: imageChanged && snapshot.image === null,
+            catalogImageSource: imageChanged ? snapshot.catalogImageSource : undefined,
+          });
         setSavedProject({ ...snapshot, version: result.version, updatedAt: result.updatedAt });
         setProjectStatus('변경사항을 저장했습니다.');
       } else {
@@ -295,7 +302,9 @@ export default function App() {
           code: createProjectCode(),
         };
         pendingCreation.current = creation;
-        const result = await saveProject(creation.layout, creation.image, undefined, { createCode: creation.code });
+        const result = await saveProject(creation.layout, creation.image, undefined, {
+          createCode: creation.code, catalogImageSource: creation.catalogImageSource,
+        });
         setProjectLink(result.code);
         setProjectCode(result.code);
         setSavedProject({ layout: creation.layout, image: creation.image, version: result.version, updatedAt: result.updatedAt });
@@ -312,7 +321,7 @@ export default function App() {
       setProjectBusy(null);
     }
   }, [projectBusy, projectCode, projectDirty, savedProject, canCreateProject, projectName, items, realWidthMm, unit,
-    projectImage, catalogPlanId, catalogCalibrations]);
+    projectImage, catalogPlanId, catalogImagePath, catalogCalibrations]);
 
   const projectEditing = Boolean(draggingItem || isCalibrating || isImportingImage || restoringDraftPlan || savingDraftPlan);
   useEffect(() => {
@@ -392,7 +401,7 @@ export default function App() {
         URL.revokeObjectURL(imageUrl);
         return false;
       }
-      const plan = { blob, catalogPlanId: catalogPlan?.id };
+      const plan = { blob, catalogPlanId: catalogPlan?.id, catalogImagePath: catalogPlan?.image_path };
       if (projectCode === null) {
         const stored = await persistDraftPlan(plan);
         if (request !== imageRequestRef.current) {

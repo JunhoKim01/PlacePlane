@@ -138,6 +138,39 @@ test('catalogPlanId가 없으면 키를 만들지 않고 복원한다', async ()
   assert.equal('catalogPlanId' in restored, false);
 });
 
+test('catalogImagePath를 catalogPlanId와 함께 저장·복원한다', async () => {
+  useFake();
+  await writeDraftFloorPlan({ blob: png('plan-d'), catalogPlanId: 'plan-9', catalogImagePath: 'plans/9/floor.png' });
+  const restored = await readDraftFloorPlan();
+  assert.equal(await bytesOf(restored.blob), 'plan-d');
+  assert.equal(restored.catalogPlanId, 'plan-9');
+  assert.equal(restored.catalogImagePath, 'plans/9/floor.png');
+});
+
+test('catalogImagePath가 없으면 키를 만들지 않고, 옛 레코드(경로 없음)도 그대로 복원한다', async () => {
+  const fake = useFake();
+  await writeDraftFloorPlan({ blob: png('plan-e') });
+  assert.equal('catalogImagePath' in fake.committed.get('current'), false);
+  const restored = await readDraftFloorPlan();
+  assert.equal('catalogImagePath' in restored, false);
+
+  fake.committed.set('current', { blob: png('legacy'), catalogPlanId: 'old-plan' });
+  const legacy = await readDraftFloorPlan();
+  assert.equal(await bytesOf(legacy.blob), 'legacy');
+  assert.equal(legacy.catalogPlanId, 'old-plan');
+  assert.equal('catalogImagePath' in legacy, false);
+});
+
+test('catalogImagePath가 문자열이 아니면 저장을 거부하고 이전 초안을 유지한다', async () => {
+  useFake();
+  await writeDraftFloorPlan({ blob: png('kept-path') });
+  await assert.rejects(
+    writeDraftFloorPlan({ blob: png('bad'), catalogImagePath: 42 }),
+    /카탈로그 경로/,
+  );
+  assert.equal(await bytesOf((await readDraftFloorPlan()).blob), 'kept-path');
+});
+
 test('아무것도 저장하지 않으면 null을 반환한다', async () => {
   useFake();
   assert.equal(await readDraftFloorPlan(), null);

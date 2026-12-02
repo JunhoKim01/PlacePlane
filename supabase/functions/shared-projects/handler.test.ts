@@ -1,4 +1,4 @@
-import { createSharedProjectsHandler, hashProjectCode } from './handler.ts';
+import { CatalogImageUnavailableError, createSharedProjectsHandler, hashProjectCode } from './handler.ts';
 import type { NewProjectRow, ProjectStore, StoredProject } from './handler.ts';
 import type { ProjectLayout } from '../_shared/projectData.ts';
 
@@ -14,21 +14,50 @@ type Row = StoredProject & { code_hash: string };
 function memoryStore() {
   const rows = new Map<string, Row>();
   const files = new Map<string, Blob>();
+  // 카탈로그 쪽 상태: 게시 중인 도면 id → 현재 이미지 경로, 공개 버킷 파일, 퇴역 경로, 완료 표식.
+  const catalogPlans = new Map<string, string>();
+  const catalogFiles = new Map<string, Blob>();
+  const retired = new Set<string>();
+  const cleaned = new Set<string>();
   let clock = 0;
   const stamp = () => new Date(Date.UTC(2026, 10, 29, 0, 0, clock++)).toISOString();
   const hooks: {
     beforeInsert: (() => Promise<void>) | null;
     updateThrowsAfterCommit: boolean;
-  } = { beforeInsert: null, updateThrowsAfterCommit: false };
+    catalogRemoveFails: boolean;
+  } = { beforeInsert: null, updateThrowsAfterCommit: false, catalogRemoveFails: false };
   const copy = (row: Row): StoredProject => ({
     id: row.id, layout: structuredClone(row.layout), image_path: row.image_path,
-    version: row.version, updated_at: row.updated_at,
+    catalog_image_path: row.catalog_image_path, version: row.version, updated_at: row.updated_at,
   });
-  const insertRow = (row: NewProjectRow) => {
+  // PC001 트리거: 새 참조만 검증한다(게시 중인 도면 id+현재 경로, 퇴역 아님, 객체 존재).
+  const guardCatalogRef = (layoutValue: ProjectLayout, path: string | null) => {
+    if (path === null) return;
+    const planId = layoutValue.catalogPlanId;
+    if (!planId || catalogPlans.get(planId) !== path || retired.has(path) || !catalogFiles.has(path)) {
+      throw new CatalogImageUnavailableError();
+    }
+  };
+  const refCount = (path: string) => [...rows.values()].filter(row => row.catalog_image_path === path).length;
+  const publish = (planId: string, path: string, file: Blob = png(40)) => {
+    catalogPlans.set(planId, path);
+    catalogFiles.set(path, file);
+  };
+  // delete_floor_plan 대역: 경로를 퇴역시키되 어떤 참조도 없을 때만 자동 삭제 후보로 돌려준다.
+  const unlist = (planId: string): string[] => {
+    const path = catalogPlans.get(planId);
+    catalogPlans.delete(planId);
+    if (!path || [...catalogPlans.values()].includes(path)) return [];
+    retired.add(path);
+    return refCount(path) === 0 ? [path] : [];
+  };
+  const insertRow = (input: Omit<NewProjectRow, 'catalog_image_path'> & { catalog_image_path?: string | null }) => {
+    const row: NewProjectRow = { catalog_image_path: null, ...input };
     for (const other of rows.values()) {
       if (other.code_hash === row.code_hash || other.id === row.id
         || (row.image_path !== null && other.image_path === row.image_path)) return null;
     }
+    guardCatalogRef(row.layout, row.catalog_image_path);
     const stored: Row = { ...row, layout: structuredClone(row.layout), version: 1, updated_at: stamp() };
     rows.set(row.id, stored);
     return { version: stored.version, updated_at: stored.updated_at };
@@ -47,6 +76,7 @@ function memoryStore() {
     async update(id, expectedVersion, next) {
       const row = rows.get(id);
       if (!row || row.version !== expectedVersion) return null;
+      if (next.catalog_image_path !== row.catalog_image_path) guardCatalogRef(next.layout, next.catalog_image_path);
       Object.assign(row, { ...next, layout: structuredClone(next.layout) });
       if (hooks.updateThrowsAfterCommit) {
         hooks.updateThrowsAfterCommit = false;
@@ -76,8 +106,25 @@ function memoryStore() {
     async removeImage(path) {
       files.delete(path);
     },
+    async downloadCatalogImage(path) {
+      const file = catalogFiles.get(path);
+      if (!file) throw new Error('missing catalog file');
+      return file;
+    },
+    async isCatalogImageCleanupCandidate(path) {
+      return retired.has(path) && !cleaned.has(path) && ![...catalogPlans.values()].includes(path) && refCount(path) === 0;
+    },
+    async removeCatalogImage(path) {
+      if (hooks.catalogRemoveFails) throw new Error('storage unavailable');
+      catalogFiles.delete(path);
+    },
+    async recordCatalogImageCleanup(path) {
+      if (catalogFiles.has(path)) return false;
+      cleaned.add(path);
+      return true;
+    },
   };
-  return { store, rows, files, hooks, insertRow };
+  return { store, rows, files, hooks, insertRow, catalogPlans, catalogFiles, retired, cleaned, publish, unlist };
 }
 
 const endpoint = 'https://edge.example.test/shared-projects';
@@ -94,11 +141,26 @@ function png(byte = 1): File {
   return new File([new Uint8Array([137, 80, 78, 71, byte])], 'floor-plan', { type: 'image/png' });
 }
 
-function form(value: ProjectLayout, extra: { image?: File; removeImage?: string } = {}): FormData {
+function form(
+  value: ProjectLayout,
+  extra: { image?: File; removeImage?: string; catalogPlanId?: string; catalogImagePath?: string } = {},
+): FormData {
   const body = new FormData();
-  body.set('layout', JSON.stringify(value));
+  const isReference = extra.catalogPlanId !== undefined || extra.catalogImagePath !== undefined;
+  body.set(isReference ? 'catalogLayout' : 'layout', JSON.stringify(value));
   if (extra.image) body.set('image', extra.image, 'floor-plan');
   if (extra.removeImage !== undefined) body.set('removeImage', extra.removeImage);
+  if (extra.catalogPlanId !== undefined) body.set('catalogPlanId', extra.catalogPlanId);
+  if (extra.catalogImagePath !== undefined) body.set('catalogImagePath', extra.catalogImagePath);
+  return body;
+}
+
+/** 옛 방식(layout + 참조 필드) 요청. 서버는 참조 저장에 이 형식을 받지 않는다. */
+function legacyReferenceForm(value: ProjectLayout, extra: { catalogPlanId: string; catalogImagePath: string }): FormData {
+  const body = new FormData();
+  body.set('layout', JSON.stringify(value));
+  body.set('catalogPlanId', extra.catalogPlanId);
+  body.set('catalogImagePath', extra.catalogImagePath);
   return body;
 }
 
@@ -111,7 +173,18 @@ function setup() {
     if (options.version !== undefined) headers.set('x-project-version', String(options.version));
     return handle(new Request(options.image ? `${endpoint}?image=1` : endpoint, { method, headers, body: options.body }));
   };
-  return { ...memory, call };
+  return { ...memory, call, handle };
+}
+
+const planId = '11111111-1111-4111-8111-111111111111';
+const planPath = 'admin/plan-v1.png';
+
+function catalogLayout(items: ProjectLayout['items'] = [sofa], id = planId): ProjectLayout {
+  return { ...layout(items), catalogPlanId: id };
+}
+
+function reference(path = planPath, id = planId) {
+  return { catalogPlanId: id, catalogImagePath: path };
 }
 
 Deno.test('빈 프로젝트 생성과 잘못된 생성 요청은 저장하지 않는다', async () => {
@@ -279,6 +352,171 @@ Deno.test('삭제 후 파일을 정리하고 링크로 다시 열 수 없다', a
   equal((await call('DELETE', { code: codeA, version: 1 })).status, 204);
   equal([rows.size, files.size], [0, 0]);
   equal((await call('GET', { code: codeA })).status, 404);
+});
+
+Deno.test('기능 확인은 공유 코드 없이 읽기 전용으로 응답한다', async () => {
+  const { handle, rows } = setup();
+  const response = await handle(new Request(`${endpoint}?capabilities=1`));
+  equal([response.status, await response.json()], [200, { catalogImageReferences: true }]);
+  equal((await handle(new Request(`${endpoint}?capabilities=1`, { method: 'POST' }))).status, 400);
+  equal((await createSharedProjectsHandler(() => null)(new Request(`${endpoint}?capabilities=1`))).status, 200);
+  equal(rows.size, 0);
+});
+
+Deno.test('같은 카탈로그 이미지를 두 프로젝트가 비공개 업로드 없이 참조하고 같은 버전을 내려받는다', async () => {
+  const { call, rows, files, publish, catalogFiles } = setup();
+  publish(planId, planPath, png(41));
+  for (const code of [codeA, codeB]) {
+    const created = await call('POST', { code, body: form(catalogLayout(), reference()) });
+    equal(created.status, 201);
+    equal((await created.json()).hasImage, true);
+  }
+  equal([rows.size, files.size, catalogFiles.size], [2, 0, 1]);
+  for (const code of [codeA, codeB]) {
+    equal((await (await call('GET', { code })).json()).hasImage, true);
+    const image = await call('GET', { code, version: 1, image: true });
+    equal(image.status, 200);
+    equal([...new Uint8Array(await image.arrayBuffer())][4], 41);
+  }
+  // 코드·버전 확인 전에는 어느 버킷도 읽지 않는다.
+  equal((await call('GET', { code: codeA, version: 9, image: true })).status, 409);
+  equal((await call('GET', { code: 'c'.repeat(48), version: 1, image: true })).status, 404);
+  // 같은 요청의 재시도는 최초 결과를 돌려준다.
+  const retry = await call('POST', { code: codeA, body: form(catalogLayout(), reference()) });
+  equal([retry.status, (await retry.json()).version], [200, 1]);
+});
+
+Deno.test('등록 도면이 내려가도 참조 프로젝트는 계속 열고 자동 저장하며 마지막 참조를 놓을 때 정리한다', async () => {
+  const { call, publish, unlist, catalogFiles, retired, cleaned } = setup();
+  publish(planId, planPath);
+  await call('POST', { code: codeA, body: form(catalogLayout(), reference()) });
+  await call('POST', { code: codeB, body: form(catalogLayout(), reference()) });
+  equal(unlist(planId), []); // 참조가 있으니 SQL이 자동 삭제 후보로 돌려주지 않는다.
+  equal([retired.has(planPath), catalogFiles.has(planPath)], [true, true]);
+
+  // 내려간 뒤에도 열기·이미지·참조를 바꾸지 않는 자동 저장이 된다.
+  equal((await call('GET', { code: codeA, version: 1, image: true })).status, 200);
+  const moved = await call('PATCH', { code: codeA, version: 1, body: form(catalogLayout([{ ...sofa, x: 5 }])) });
+  equal([moved.status, (await moved.json()).hasImage], [200, true]);
+  const same = await call('PATCH', { code: codeA, version: 2, body: form(catalogLayout(), reference()) });
+  equal(same.status, 200);
+  equal((await call('GET', { code: codeA, version: 3, image: true })).status, 200);
+
+  // 하나를 놓아도 다른 프로젝트가 있으니 파일을 유지한다.
+  equal((await call('PATCH', { code: codeA, version: 3, body: form(catalogLayout(), { removeImage: '1' }) })).status, 200);
+  equal([catalogFiles.has(planPath), cleaned.has(planPath)], [true, false]);
+  equal((await call('GET', { code: codeB, version: 1, image: true })).status, 200);
+
+  // 마지막 참조가 삭제되면 Storage API와 완료 기록으로 정리한다.
+  equal((await call('DELETE', { code: codeB, version: 1 })).status, 204);
+  equal([catalogFiles.has(planPath), cleaned.has(planPath)], [false, true]);
+});
+
+Deno.test('마지막 참조를 놓을 때 Storage 삭제가 실패해도 저장은 성공하고 정리 대기로 남는다', async () => {
+  const { call, publish, unlist, catalogFiles, cleaned, hooks, store } = setup();
+  publish(planId, planPath);
+  await call('POST', { code: codeA, body: form(catalogLayout(), reference()) });
+  unlist(planId);
+  hooks.catalogRemoveFails = true;
+  equal((await call('DELETE', { code: codeA, version: 1 })).status, 204);
+  equal([catalogFiles.has(planPath), cleaned.has(planPath)], [true, false]);
+  // 운영자 정리 대기열이 같은 후보를 다시 찾을 수 있다.
+  equal(await store.isCatalogImageCleanupCandidate(planPath), true);
+});
+
+Deno.test('살아 있는 카탈로그 도면의 이미지는 참조가 사라져도 지우지 않는다', async () => {
+  const { call, publish, catalogFiles } = setup();
+  publish(planId, planPath);
+  await call('POST', { code: codeA, body: form(catalogLayout(), reference()) });
+  equal((await call('DELETE', { code: codeA, version: 1 })).status, 204);
+  equal(catalogFiles.has(planPath), true);
+});
+
+Deno.test('새 버전은 다른 경로이며 오래된 경로를 가리키는 새 참조는 409로 거절한다', async () => {
+  const { call, rows, publish, catalogPlans, retired } = setup();
+  publish(planId, planPath);
+  await call('POST', { code: codeA, body: form(catalogLayout(), reference()) });
+  // 도면의 이미지가 새 경로로 바뀌면 옛 경로는 퇴역하고 기존 프로젝트의 참조는 그대로다.
+  const nextPath = 'admin/plan-v2.png';
+  catalogPlans.set(planId, nextPath);
+  retired.add(planPath);
+  publish(planId, nextPath, png(42));
+  equal(rows.get([...rows.keys()][0])?.catalog_image_path, planPath);
+
+  const stale = await call('POST', { code: codeB, body: form(catalogLayout(), reference(planPath)) });
+  equal(stale.status, 409);
+  equal(await stale.json(), {
+    error: '선택한 등록 도면이 더 이상 사용할 수 없어요. 도면을 다시 선택해주세요.',
+    code: 'CATALOG_IMAGE_UNAVAILABLE',
+  });
+  equal(rows.size, 1);
+  const fresh = await call('POST', { code: codeB, body: form(catalogLayout(), reference(nextPath)) });
+  equal(fresh.status, 201);
+  // 기존 프로젝트를 새 버전으로 옮기면 새 경로를 저장한다.
+  equal((await call('PATCH', { code: codeA, version: 1, body: form(catalogLayout(), reference(nextPath)) })).status, 200);
+  equal([...rows.values()].map(row => row.catalog_image_path), [nextPath, nextPath]);
+});
+
+Deno.test('잘못되었거나 오래된 참조 갱신은 409/400이며 프로젝트를 바꾸지 않는다', async () => {
+  const { call, files, publish, unlist, rows } = setup();
+  publish(planId, planPath);
+  await call('POST', { code: codeA, body: form(layout([sofa]), { image: png(1) }) });
+  const [privatePath] = [...files.keys()];
+
+  // 내려간 도면 또는 모르는 경로로는 교체할 수 없다. 기존 비공개 도면을 유지한다.
+  const missing = await call('PATCH', {
+    code: codeA, version: 1, body: form(catalogLayout(), reference('admin/unknown.png')),
+  });
+  equal([missing.status, (await missing.json()).code], [409, 'CATALOG_IMAGE_UNAVAILABLE']);
+  const otherPlan = await call('PATCH', {
+    code: codeA, version: 1,
+    body: form(catalogLayout([sofa], '22222222-2222-4222-8222-222222222222'), reference(planPath, '22222222-2222-4222-8222-222222222222')),
+  });
+  equal(otherPlan.status, 409);
+  unlist(planId);
+  equal((await call('PATCH', { code: codeA, version: 1, body: form(catalogLayout(), reference()) })).status, 409);
+  const [row] = [...rows.values()];
+  equal([row.version, row.image_path, row.catalog_image_path, [...files.keys()]], [1, privatePath, null, [privatePath]]);
+
+  // 요청 형식 오류: 한쪽 필드만, 형식·레이아웃 불일치, 다른 출처와 혼용
+  publish(planId, planPath);
+  const bad = async (body: FormData) => (await call('PATCH', { code: codeA, version: 1, body })).status;
+  equal(await bad(form(catalogLayout(), { catalogPlanId: planId })), 400);
+  equal(await bad(form(catalogLayout(), { catalogImagePath: planPath })), 400);
+  equal(await bad(form(catalogLayout(), reference('../admin/plan.png'))), 400);
+  equal(await bad(form(catalogLayout(), reference('admin/plan.txt'))), 400);
+  equal(await bad(form(catalogLayout(), { catalogPlanId: 'nope', catalogImagePath: planPath })), 400);
+  equal(await bad(form(layout([sofa]), reference())), 400); // 레이아웃에 도면 id 없음
+  equal(await bad(form(catalogLayout([sofa], '22222222-2222-4222-8222-222222222222'), reference())), 400);
+  equal(await bad(form(catalogLayout(), { ...reference(), image: png(3) })), 400);
+  equal(await bad(form(catalogLayout(), { ...reference(), removeImage: '1' })), 400);
+  equal((await call('POST', { code: codeB, body: form(layout([sofa]), reference()) })).status, 400);
+  // 옛 layout 필드로 보낸 참조 저장은 거부되고 어떤 행·파일도 바뀌지 않는다.
+  equal(await bad(legacyReferenceForm(catalogLayout(), reference())), 400);
+  equal((await call('POST', { code: codeB, body: legacyReferenceForm(catalogLayout(), reference()) })).status, 400);
+  equal([row.version, row.image_path, row.catalog_image_path, rows.size, files.size], [1, privatePath, null, 1, 1]);
+});
+
+Deno.test('배치만 저장하면 비공개와 카탈로그 도면 출처를 그대로 유지하고 명시 교체만 출처를 바꾼다', async () => {
+  const { call, files, publish, rows, catalogFiles } = setup();
+  publish(planId, planPath);
+  // 카탈로그 참조 프로젝트: 배치만 저장 → 참조 유지
+  await call('POST', { code: codeA, body: form(catalogLayout(), reference()) });
+  await call('PATCH', { code: codeA, version: 1, body: form(catalogLayout([{ ...sofa, x: 9 }])) });
+  const [catalogRow] = [...rows.values()];
+  equal([catalogRow.catalog_image_path, catalogRow.image_path, catalogRow.version], [planPath, null, 2]);
+  // 비공개 업로드로 교체하면 카탈로그 참조는 해제된다(두 출처 동시 보유 불가).
+  const replaced = await call('PATCH', { code: codeA, version: 2, body: form(catalogLayout(), { image: png(7) }) });
+  equal(replaced.status, 200);
+  equal([catalogRow.catalog_image_path, catalogRow.image_path === null, files.size], [null, false, 1]);
+  equal(catalogFiles.has(planPath), true); // 살아 있는 도면의 공개 원본은 그대로
+  // 비공개 프로젝트에 참조를 걸면 비공개 파일을 정리한다.
+  equal((await call('PATCH', { code: codeA, version: 3, body: form(catalogLayout(), reference()) })).status, 200);
+  equal([catalogRow.catalog_image_path, catalogRow.image_path, files.size], [planPath, null, 0]);
+  // 명시 제거
+  const cleared = await call('PATCH', { code: codeA, version: 4, body: form(catalogLayout(), { removeImage: '1' }) });
+  equal((await cleared.json()).hasImage, false);
+  equal((await call('GET', { code: codeA, version: 5, image: true })).status, 404);
 });
 
 Deno.test('서버 연결 설정이 없으면 503', async () => {

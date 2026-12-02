@@ -8,9 +8,10 @@ const RECORD_KEY = 'current';
 // floorPlanImage.ts의 prepareFloorPlan 계약과 동일하게 유지한다.
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
-export type DraftFloorPlan = { blob: Blob; catalogPlanId?: string };
+/** catalogPlanId·catalogImagePath는 카탈로그에서 고른 도면일 때만 있다. 없는 옛 초안도 그대로 복원된다. */
+export type DraftFloorPlan = { blob: Blob; catalogPlanId?: string; catalogImagePath?: string };
 
-type DraftRecord = { blob: Blob; catalogPlanId?: string };
+type DraftRecord = { blob: Blob; catalogPlanId?: string; catalogImagePath?: string };
 
 const UNAVAILABLE_MESSAGE = '이 브라우저에서는 도면 초안을 저장할 수 없습니다.';
 const BLOCKED_MESSAGE = '다른 탭이 도면 저장소를 사용 중입니다. 다른 탭을 닫고 다시 시도해주세요.';
@@ -34,9 +35,25 @@ function isStorableBlob(blob: unknown): blob is Blob {
 
 function isDraftRecord(value: unknown): value is DraftRecord {
   if (typeof value !== 'object' || value === null) return false;
-  const record = value as { blob?: unknown; catalogPlanId?: unknown };
+  const record = value as { blob?: unknown; catalogPlanId?: unknown; catalogImagePath?: unknown };
   return isStorableBlob(record.blob) &&
-    (record.catalogPlanId === undefined || typeof record.catalogPlanId === 'string');
+    (record.catalogPlanId === undefined || typeof record.catalogPlanId === 'string') &&
+    (record.catalogImagePath === undefined || typeof record.catalogImagePath === 'string');
+}
+
+// 값이 있는 필드만 키로 만든다. 옛 레코드(키 없음)와 새 레코드가 같은 형식으로 읽힌다.
+function toRecord(plan: DraftFloorPlan): DraftRecord {
+  const record: DraftRecord = { blob: plan.blob };
+  if (plan.catalogPlanId !== undefined) record.catalogPlanId = plan.catalogPlanId;
+  if (plan.catalogImagePath !== undefined) record.catalogImagePath = plan.catalogImagePath;
+  return record;
+}
+
+function toPlan(record: DraftRecord): DraftFloorPlan {
+  const plan: DraftFloorPlan = { blob: record.blob };
+  if (record.catalogPlanId !== undefined) plan.catalogPlanId = record.catalogPlanId;
+  if (record.catalogImagePath !== undefined) plan.catalogImagePath = record.catalogImagePath;
+  return plan;
 }
 
 function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
@@ -120,9 +137,7 @@ export function readDraftFloorPlan(): Promise<DraftFloorPlan | null> {
     const db = await getDatabase();
     const record: unknown = await transact(db, 'readonly', (store) => store.get(RECORD_KEY));
     if (!isDraftRecord(record)) return null;
-    return record.catalogPlanId === undefined
-      ? { blob: record.blob }
-      : { blob: record.blob, catalogPlanId: record.catalogPlanId };
+    return toPlan(record);
   });
 }
 
@@ -136,11 +151,11 @@ export async function writeDraftFloorPlan(plan: DraftFloorPlan | null): Promise<
     if (plan.catalogPlanId !== undefined && typeof plan.catalogPlanId !== 'string') {
       throw new Error('도면 카탈로그 ID가 올바르지 않습니다.');
     }
+    if (plan.catalogImagePath !== undefined && typeof plan.catalogImagePath !== 'string') {
+      throw new Error('도면 카탈로그 경로가 올바르지 않습니다.');
+    }
   }
-  const record: DraftRecord | null = plan === null ? null
-    : plan.catalogPlanId === undefined
-      ? { blob: plan.blob }
-      : { blob: plan.blob, catalogPlanId: plan.catalogPlanId };
+  const record: DraftRecord | null = plan === null ? null : toRecord(plan);
 
   return enqueue(async () => {
     const db = await getDatabase();

@@ -33,9 +33,9 @@
 | GitHub Pages | 기존 React 앱과 공유 프로젝트 열기·저장·삭제 화면 제공 |
 | Supabase Edge Function | 프로젝트 생성, 코드 확인, 조회·저장·삭제 처리. Supabase 서버 키는 이 함수에서 관리 |
 | Supabase Postgres | 프로젝트 정보, 가구 배치, 공유 코드 해시와 버전 저장 |
-| Supabase Storage | 도면 원본을 비공개로 보관. Edge Function이 코드를 확인한 뒤 이미지 전송 |
+| Supabase Storage | 등록 도면은 카탈로그의 해당 버전을 프로젝트들이 공유한다. 직접 추가한 도면은 프로젝트 전용 비공개 파일로 보관한다. |
 
-브라우저는 DB나 비공개 파일에 직접 접근할 권한을 갖지 않는다. 내려받은 도면은 기존 이미지 검증과 캔버스 적용 흐름에 연결해 PNG 내보내기에도 사용한다. 도면과 배치 데이터는 Git과 Pages 배포 파일에 포함하지 않는다. [Edge Function 접근 제어](https://supabase.com/docs/guides/functions/auth) · [비공개 파일 제공](https://supabase.com/docs/guides/storage/serving/downloads)
+공유 링크로 도면을 열면 Edge Function이 공유 코드와 버전을 확인한 뒤 이미지를 전송한다. 내려받은 도면은 기존 이미지 검증과 캔버스 적용 흐름에 연결해 PNG 내보내기에도 사용한다. 도면과 배치 데이터는 Git과 Pages 배포 파일에 포함하지 않는다. [Edge Function 접근 제어](https://supabase.com/docs/guides/functions/auth) · [비공개 파일 제공](https://supabase.com/docs/guides/storage/serving/downloads)
 
 ## 첫 버전 확인 기준
 
@@ -65,12 +65,12 @@ Supabase Free 프로젝트를 만들고 대시보드의 **Connect** 또는 **Pro
 
 ## 편집기 저장을 프로젝트 DB로 전환하는 설계
 
-프로젝트 링크로 기기 간에 같은 저장본을 연다. 새 프로젝트는 사용자가 **프로젝트 만들기**를 눌렀을 때만 만들고, 이후 변경은 자동 저장한다. 이 절은 위 [저장과 편집 충돌](#저장과-편집-충돌)과 사용자 흐름의 수동 저장 설명을 대체한다. 현재 링크가 신원을 대신하므로 링크 없이 접속하면 기존 로컬 편집을 그대로 쓰다가 새 프로젝트를 만들거나 기존 링크를 연다. 편집 중인 변경은 저장이 성공할 때까지 현재 화면에서 유지한다.
+프로젝트 링크로 기기 간에 같은 저장본을 연다. 새 프로젝트는 사용자가 **프로젝트 만들기**를 눌렀을 때만 만들고, 이후 변경은 자동 저장한다. 이 절은 위 [저장과 편집 충돌](#저장과-편집-충돌)과 사용자 흐름의 수동 저장 설명을 대체한다. 현재 링크가 신원을 대신하므로 링크 없이 접속하면 기존 로컬 편집을 쓰다가 새 프로젝트를 만들거나 기존 링크를 연다. 편집 중인 변경은 저장이 성공할 때까지 현재 화면에서 유지한다.
 
 | 데이터 | 저장 위치와 복원 방식 |
 | --- | --- |
 | 프로젝트 이름, 가구 배치, 도면 전체 실제 너비(mm), 표시 단위 | 기존 `shared_projects.layout` JSONB를 사용한다. 가구 데이터 형식과 단위 변환을 유지한다. |
-| 도면 이미지 | 기존 비공개 `shared-floor-plans` 버킷에 저장하고 `shared_projects.image_path`로 연결한다. 등록 도면을 적용한 경우에도 저장 시 적용한 이미지 사본을 사용한다. |
+| 도면 이미지 | 등록 도면은 `shared_projects.catalog_image_path`에 저장한 이미지 버전을, 직접 올린 도면은 `shared_projects.image_path`로 연결한 비공개 파일을 사용한다. |
 | 보정 중인 두 점과 입력값, 선택 상태, 검색·미리보기, PNG 미리보기 | 현재 화면의 메모리에 둔다. 보정이 끝나면 계산된 너비를 프로젝트에 저장한다. |
 | 운영자 세션과 미등록 폼 | 현재 탭에서만 유지한다. 운영자 인증은 기존 Supabase Auth를 사용하고, 등록이 완료된 도면과 메타데이터는 기존 카탈로그에 저장한다. |
 
@@ -106,9 +106,10 @@ Supabase Free 프로젝트를 만들고 대시보드의 **Connect** 또는 **Pro
 | 요청 | 입력 | 응답 |
 | --- | --- | --- |
 | `GET` | `x-project-code` | `{ layout, hasImage, version, updatedAt }`. 코드가 없거나 틀리면 `404` |
+| `GET ?capabilities=1` | 공유 코드 없이 조회 | `{ catalogImageReferences: true }` |
 | `GET ?image=1` | 코드 + `x-project-version` | 도면 bytes. 버전 불일치 `409`, 도면 없음 `404` |
-| `POST` | form `layout`, 선택 `image`, 선택 헤더 `x-project-code`(48자리) | 생성 `201` / 같은 코드 버전 1 재시도 `200`: `{ code, hasImage, version, updatedAt }`. 빈 생성·잘못된 코드·`removeImage` `400`, 생성 후 갱신된 코드 `409` |
-| `PATCH` | 코드 + 버전, form `layout`, 선택 `image` 또는 `removeImage=1` | `{ hasImage, version, updatedAt }`. 버전 불일치 `409` |
+| `POST` | 일반 저장 폼 또는 등록 도면 참조 폼, 선택 헤더 `x-project-code`(48자리) | 생성 `201` / 같은 코드 버전 1 재시도 `200`. 응답에는 `{ code, hasImage, version, updatedAt }`이 담긴다. 빈 생성이나 잘못된 입력은 `400`이다. |
+| `PATCH` | 코드 + 버전, 일반 저장 폼 또는 등록 도면 참조 폼 | `{ hasImage, version, updatedAt }`. 버전 불일치 `409` |
 | `DELETE` | 코드 + 버전 | `204`. 버전 불일치 `409` |
 
 브라우저 모듈 `src/sharedProjects.ts`의 계약:
@@ -117,11 +118,20 @@ Supabase Free 프로젝트를 만들고 대시보드의 **Connect** 또는 **Pro
 - `saveProject(layout, image, previous?, options?)`. `options`: `{ createCode?: string; removeImage?: boolean; signal?: AbortSignal }`. `createCode`는 생성에만, `removeImage`는 갱신에만 쓸 수 있다.
 - `createProjectCode()` → 생성 요청용 48자리 코드.
 
+일반 저장 폼은 `layout`과 선택 항목인 `image` 또는 `removeImage=1`을 사용한다. `removeImage=1`은 갱신에만 쓸 수 있다. 등록 도면 참조 폼은 `catalogLayout`, `catalogPlanId`, `catalogImagePath`를 사용한다. 등록 도면 참조 폼의 경로를 현재 카탈로그에서 확인할 수 없으면 `409`와 `CATALOG_IMAGE_UNAVAILABLE`을 반환한다.
+
 ### 파일 정리
 
 - 새 파일은 DB 반영 전에 업로드하고, DB 반영이 성공한 뒤 더 이상 참조되지 않는 이전 파일을 지운다.
 - 버전 충돌, 고유 제약 경합, DB 오류로 생성·갱신이 실패하면 새로 올린 파일을 정리한다. 삭제는 행을 지운 뒤 파일을 정리한다.
 - 모든 정리는 먼저 DB가 그 경로를 참조하는지 확인하고, 참조 중이면 지우지 않는다. DB 응답이 유실됐지만 실제로는 반영된 경우에도 도면이 사라지지 않게 하기 위함이다. 이 경우나 정리 실패로 남은 파일은 참조 여부를 확인하는 별도 정리 대상이다.
+
+### 등록 도면 버전 공유
+
+- 프로젝트는 저장 시 등록 도면 ID와 현재 이미지 경로가 일치하는지 확인한다. 같은 경로를 선택한 프로젝트들은 카탈로그 이미지 한 장을 사용한다. 보정값과 배치는 프로젝트에 각각 저장한다.
+- 새 도면 버전은 새 Storage 경로에 올린다. 카탈로그가 새 버전을 가리키면 이후에 선택한 프로젝트는 새 경로를 사용하고, 기존 프로젝트는 기존 경로를 유지한다. 카탈로그에서 도면을 내리면 검색 결과에서 사라지며, 기존 프로젝트는 저장해 둔 이미지 버전으로 계속 열린다.
+- 카탈로그와 프로젝트에 남은 참조가 모두 없어지면 퇴역 이미지 파일을 Storage에서 정리한다. 정리에 실패한 파일은 어드민의 **삭제된 도면 파일 정리**에서 다시 처리할 수 있다. 카탈로그에 공개했던 파일의 직접 주소는 파일이 보존되는 동안 접근할 수 있다.
+- 프로젝트를 저장하려는 시점에 선택했던 카탈로그 경로를 더 이상 사용할 수 없으면, 로컬 초안에 보관된 이미지로 프로젝트 전용 사본을 만들어 편집 중인 도면을 보존한다. 이전에 만들어 둔 프로젝트 전용 사본도 해당 프로젝트에서 계속 연다.
 
 ### 전환 순서와 완료 기준
 
