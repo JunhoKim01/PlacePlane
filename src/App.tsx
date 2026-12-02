@@ -21,6 +21,8 @@ type CatalogCalibrationOverrides = Record<string, number>;
 const PROJECT_AUTOSAVE_DELAY_MS = 1000;
 const DEFAULT_PLAN_WIDTH_MM = 12000;
 const EMPTY_CATALOG_CALIBRATIONS: CatalogCalibrationOverrides = {};
+const NAVER_FLOOR_PLAN_IMPORT_ENABLED = false;
+const showNaverFloorPlanImport = import.meta.env.DEV && NAVER_FLOOR_PLAN_IMPORT_ENABLED;
 
 function calibrationForCurrentPlan(overrides: CatalogCalibrationOverrides, planId?: string): CatalogCalibrationOverrides {
   const width = planId ? overrides[planId] : undefined;
@@ -667,7 +669,7 @@ export default function App() {
 
   return (
     <div onPaste={handleImagePaste} className="flex flex-col h-screen bg-neutral-100 font-sans relative overflow-hidden">
-      {isUrlDialogOpen && <FloorPlanUrlDialog onClose={() => setIsUrlDialogOpen(false)}
+      {showNaverFloorPlanImport && isUrlDialogOpen && <FloorPlanUrlDialog onClose={() => setIsUrlDialogOpen(false)}
         onApply={async image => { await importFloorPlan(image); }} />}
       {isImportingImage && <div role="status" className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[9999] bg-neutral-800 text-white rounded-lg px-4 py-2 text-sm">도면을 가져오는 중...</div>}
       {/* Toast 시스템 알림 */}
@@ -886,7 +888,7 @@ export default function App() {
           {/* 1. 컴팩트 설정 영역 */}
           <div className="mb-5 bg-neutral-50 rounded-lg border border-neutral-200 p-3 flex-shrink-0 space-y-3">
             <h2 className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">도면 기본 설정</h2>
-            {import.meta.env.DEV && <button onClick={() => setIsUrlDialogOpen(true)} disabled={savingDraftPlan} className="w-full rounded-md bg-blue-600 text-white py-2 text-xs font-semibold hover:bg-blue-700 disabled:opacity-50">네이버 도면 URL로 가져오기</button>}
+            {showNaverFloorPlanImport && <button onClick={() => setIsUrlDialogOpen(true)} disabled={savingDraftPlan} className="w-full rounded-md bg-blue-600 text-white py-2 text-xs font-semibold hover:bg-blue-700 disabled:opacity-50">네이버 도면 URL로 가져오기</button>}
             <div className="flex space-x-2">
               <div className="flex bg-neutral-200/50 p-0.5 rounded-md flex-1">
                 <button onClick={() => setUnit('cm')} className={`flex-1 py-1 text-xs font-medium rounded transition-colors ${unit === 'cm' ? 'bg-white shadow-sm text-neutral-800' : 'text-neutral-500 hover:text-neutral-700'}`}>cm</button>
