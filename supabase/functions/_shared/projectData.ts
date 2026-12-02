@@ -16,7 +16,14 @@ export type ProjectLayout = {
   items: FurnitureItem[];
   realWidthMm: number;
   unit: Unit;
+  /** 카탈로그에서 가져온 도면의 id. 과거 프로젝트에는 없다. */
+  catalogPlanId?: string;
+  /** 카탈로그 도면 id별 사용자 보정 너비(mm). 과거 프로젝트에는 없다. */
+  catalogCalibrationOverrides?: Record<string, number>;
 };
+
+export const MAX_CATALOG_CALIBRATIONS = 500;
+const GENERIC_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export type ProjectRevision = { version: number; updatedAt: string };
 
@@ -42,7 +49,19 @@ function isFurnitureItem(value: unknown): value is FurnitureItem {
     && typeof value.color === 'string' && /^#[0-9a-f]{6}$/i.test(value.color);
 }
 
+function isCatalogCalibrationOverrides(value: unknown): value is Record<string, number> {
+  if (!isObject(value)) return false;
+  const entries = Object.entries(value);
+  return entries.length <= MAX_CATALOG_CALIBRATIONS
+    && entries.every(([id, width]) => GENERIC_UUID.test(id) && numberIn(width, 1, 10_000_000) && Number.isInteger(width));
+}
+
 export function isProjectLayout(value: unknown): value is ProjectLayout {
+  if (isObject(value)
+    && ((value.catalogPlanId !== undefined && (typeof value.catalogPlanId !== 'string' || !GENERIC_UUID.test(value.catalogPlanId)))
+      || (value.catalogCalibrationOverrides !== undefined && !isCatalogCalibrationOverrides(value.catalogCalibrationOverrides)))) {
+    return false;
+  }
   if (!isObject(value)
     || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 100
     || !numberIn(value.realWidthMm, 1, 10_000_000) || (value.unit !== 'cm' && value.unit !== 'mm')

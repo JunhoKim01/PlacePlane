@@ -29,8 +29,8 @@ begin
     'sub', operator_id, 'app_metadata', jsonb_build_object('catalog_operator', true)
   )::text, true);
   begin
-    insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path)
-    values (plan_id, '검증 단지', plan_id::text, '84A', 84.35, image_name);
+    insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path, real_width_mm)
+    values (plan_id, '검증 단지', plan_id::text, '84A', 84.35, image_name, 6000);
     raise exception 'The operator registered a missing image';
   exception when insufficient_privilege then
     null;
@@ -43,8 +43,8 @@ begin
     'sub', gen_random_uuid(), 'app_metadata', jsonb_build_object('catalog_operator', true)
   )::text, true);
   begin
-    insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path)
-    values (plan_id, '검증 단지', plan_id::text, '84A', 84.35, image_name);
+    insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path, real_width_mm)
+    values (plan_id, '검증 단지', plan_id::text, '84A', 84.35, image_name, 6000);
     raise exception 'An operator registered another operator''s image';
   exception when insufficient_privilege then
     null;
@@ -52,8 +52,15 @@ begin
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub', operator_id, 'app_metadata', jsonb_build_object('catalog_operator', true)
   )::text, true);
-  insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path)
-  values (plan_id, '검증 단지', plan_id::text, '84A', 84.35, image_name);
+  begin
+    insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path)
+    values (plan_id, '검증 단지', plan_id::text, '84A', 84.35, image_name);
+    raise exception 'A plan without a measured width was registered';
+  exception when not_null_violation then
+    null;
+  end;
+  insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path, real_width_mm)
+  values (plan_id, '검증 단지', plan_id::text, '84A', 84.35, image_name, 6000);
 
   if exists (
     select 1 from pg_trigger

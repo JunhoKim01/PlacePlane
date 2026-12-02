@@ -17,9 +17,11 @@ begin
   insert into public.floor_plan_catalog (id, complex_name, address, plan_type, exclusive_area_m2, image_path, real_width_mm)
   values
     (anchor, old_name, old_address, '84A', 84.123456, 'test/anchor.png', 6000),
-    (sibling, old_name, old_address, '84B', 84.123457, 'test/sibling.png', null),
+    (sibling, old_name, old_address, '84B', 84.123457, 'test/sibling.png', 7000),
     (other, old_name, other_address, '84A', 84.123456, 'test/other.png', 8000),
     (conflict, conflict_name, new_address, '59', 59.11, 'test/conflict.png', 5000);
+  -- 신규 insert는 너비가 필수이므로, 너비가 없는 기존 행은 UPDATE로 재현한다.
+  update public.floor_plan_catalog set real_width_mm = null where id = sibling;
 
   if has_table_privilege('authenticated', 'public.floor_plan_catalog', 'UPDATE') then
     raise exception 'Authenticated users have direct table update access';
